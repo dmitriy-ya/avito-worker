@@ -1,0 +1,46 @@
+"""Infrastructure boundaries. Real and fake adapters share these contracts."""
+
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+from uuid import UUID
+
+from avito_worker.domain.models import Comparable, Draft, Fact, Item, Photo, StageRun
+
+
+class ItemRepository(Protocol):
+    async def get(self, item_id: UUID) -> Item: ...
+    async def save(self, item: Item, *, expected_revision: int) -> None: ...
+
+
+class StageRepository(Protocol):
+    async def find_success(self, item_id: UUID, input_hash: str) -> StageRun | None: ...
+    async def save(self, run: StageRun) -> None: ...
+
+
+class ImageProcessor(Protocol):
+    async def process(self, photo: Photo) -> Photo: ...
+
+
+class Recognizer(Protocol):
+    async def recognize(self, photos: list[Photo]) -> dict[str, Fact]: ...
+
+
+class MarketSearch(Protocol):
+    async def search(self, item: Item) -> list[Comparable]: ...
+
+
+class DescriptionWriter(Protocol):
+    async def write(self, item: Item, examples: list[str]) -> str: ...
+
+
+class ArtifactStore(Protocol):
+    async def write(self, item_id: UUID, name: str, content: bytes) -> Path: ...
+
+
+class DraftSender(Protocol):
+    async def send(self, owner_id: int, draft: Draft) -> list[int]: ...
+
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...

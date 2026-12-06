@@ -1,0 +1,27 @@
+# Linux/systemd template only. Do not enable until the bot runtime is implemented.
+[Unit]
+Description=Personal Telegram listing assistant
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=avito-worker
+Group=avito-worker
+WorkingDirectory=/opt/avito-worker
+ExecStart=/opt/avito-worker/.venv/bin/python -m avito_worker bot
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+StateDirectory=avito-worker
+ReadWritePaths=/var/lib/avito-worker
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+# Manually merge into ~/.ssh/config after filling in your real values.
+# Replace every placeholder. Both machines must be authorized in your ZeroTier network.
+Host avito-worker-server
+    HostName REPLACE_WITH_ZEROTIER_MANAGED_IP
+    User REPLACE_WITH_SSH_USER
+    IdentityFile ~/.ssh/REPLACE_WITH_PRIVATE_KEY_FILENAME
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    ConnectTimeout 10
