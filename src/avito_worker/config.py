@@ -2,9 +2,9 @@
 
 from pathlib import Path
 from typing import Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,16 +27,20 @@ class Settings(BaseSettings):
     quiet_end_hour: int = Field(default=10, ge=0, le=23)
     scheduler_poll_seconds: int = Field(default=30, ge=1)
 
-    @field_validator("telegram_owner_id", "telegram_bot_token", "openai_api_key",
-                     "openai_model", mode="before")
+    @field_validator(
+        "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model", mode="before"
+    )
     @classmethod
     def blank_to_none(cls, value: object) -> object:
-        return None if value == "" else value
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("timezone")
     @classmethod
     def valid_timezone(cls, value: str) -> str:
-        ZoneInfo(value)
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Unknown timezone") from None
         return value
 
     @field_validator("reminder_hours")
@@ -46,8 +50,30 @@ class Settings(BaseSettings):
             raise ValueError("reminder_hours must contain hours from 0 to 23")
         return sorted(set(value))
 
+    @field_validator("data_dir")
+    @classmethod
+    def absolute_data_dir(cls, value: Path) -> Path:
+        return value.expanduser().resolve()
+
+    @model_validator(mode="after")
+    def validate_schedule(self):
+        if self.quiet_start_hour == self.quiet_end_hour:
+            raise ValueError("Quiet hours must not cover an ambiguous full day")
+        for hour in self.reminder_hours:
+            start, end = self.quiet_start_hour, self.quiet_end_hour
+            quiet = start <= hour < end if start < end else hour >= start or hour < end
+            if quiet:
+                raise ValueError("Reminder hours must be outside quiet hours")
+        return self
+
     def validate_bot_credentials(self) -> None:
         if not self.telegram_bot_token or not self.telegram_owner_id:
             raise ValueError("Set AW_TELEGRAM_BOT_TOKEN and AW_TELEGRAM_OWNER_ID")
+        from aiogram.utils.token import TokenValidationError, validate_token
+
+        try:
+            validate_token(self.telegram_bot_token.get_secret_value())
+        except TokenValidationError:
+            raise ValueError("Invalid Telegram bot token format") from None
         if self.ai_mode == "live" and (not self.openai_api_key or not self.openai_model):
             raise ValueError("Live AI requires AW_OPENAI_API_KEY and AW_OPENAI_MODEL")

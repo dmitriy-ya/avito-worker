@@ -1,23 +1,56 @@
-"""Offline scaffold entry point; no implicit network calls or credential reads."""
+"""Explicit composition root. Default diagnostics never contact external services."""
 
 import argparse
+import asyncio
 import json
-from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
+from pydantic_settings.exceptions import SettingsError
+
+from avito_worker.config import Settings
+from avito_worker.diagnostics import doctor
+from avito_worker.logging import configure_logging
+from avito_worker.runtime import AlreadyRunningError, lifecycle_check
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Telegram listing assistant scaffold")
-    parser.add_argument("command", choices=("doctor", "bot"), nargs="?", default="doctor")
+    parser = argparse.ArgumentParser(description="Personal Telegram listing assistant")
+    parser.add_argument("--env-file", default=".env", help="Explicit configuration file")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("doctor", help="Offline configuration/storage/schema checks")
+    check = sub.add_parser("runtime-check", help="Offline lifecycle and single-instance check")
+    check.add_argument("--seconds", type=float, default=None)
+    sub.add_parser("bot", help="Start Telegram polling (requires configured credentials)")
     args = parser.parse_args(argv)
-    if args.command == "doctor":
-        ZoneInfo("Europe/Moscow")
-        print(json.dumps({
-            "status": "scaffold",
-            "timezone": "Europe/Moscow",
-            "network_used": False,
-            "bot_implemented": False,
-            "note": "Only the CLI smoke check is implemented; see docs/IMPLEMENTATION_PLAN.md",
-        }, ensure_ascii=False, indent=2))
+    try:
+        settings = Settings(_env_file=args.env_file)
+        if args.command in (None, "doctor"):
+            report, code = doctor(settings)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return code
+        configure_logging()
+        if args.command == "runtime-check":
+            if args.seconds is not None and (args.seconds <= 0 or args.seconds > 86400):
+                parser.error("--seconds must be in (0, 86400]")
+            asyncio.run(lifecycle_check(settings, args.seconds))
+            return 0
+        settings.validate_bot_credentials()
+        from avito_worker.adapters.telegram.runtime import run
+
+        asyncio.run(run(settings))
         return 0
-    print("Bot runtime is not implemented yet. Follow docs/IMPLEMENTATION_PLAN.md, steps 1–3.")
-    return 2
+    except (ValidationError, SettingsError):
+        # Pydantic error strings may contain raw secret input. Never print them.
+        print("Configuration error: check AW_ values in your environment file.")
+        return 2
+    except AlreadyRunningError:
+        print("Another instance is already running. Stop it before starting this one.")
+        return 2
+    except NotImplementedError:
+        print("Bot runtime is not implemented yet; use runtime-check for offline verification.")
+        return 2
+    except (ValueError, OSError):
+        print("Startup failed: check credentials, data directory and permissions.")
+        return 2
+    except KeyboardInterrupt:
+        return 0

@@ -31,6 +31,7 @@ avito_worker = ["prompts/*.md", "adapters/storage/migrations/*.sql"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = ["integration: local adapters", "acceptance: end-to-end scenarios"]
 
 [tool.ruff]
