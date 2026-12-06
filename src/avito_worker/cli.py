@@ -7,6 +7,7 @@ import json
 from pydantic import ValidationError
 from pydantic_settings.exceptions import SettingsError
 
+from avito_worker.cli_storage import add_storage_commands, run_storage
 from avito_worker.config import Settings
 from avito_worker.diagnostics import doctor
 from avito_worker.logging import configure_logging
@@ -21,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("runtime-check", help="Offline lifecycle and single-instance check")
     check.add_argument("--seconds", type=float, default=None)
     sub.add_parser("bot", help="Start Telegram polling (requires configured credentials)")
+    add_storage_commands(sub)
     args = parser.parse_args(argv)
     try:
         settings = Settings(_env_file=args.env_file)
@@ -28,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
             report, code = doctor(settings)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return code
+        if args.command in ("db", "item", "stage"):
+            return run_storage(args, settings)
         configure_logging()
         if args.command == "runtime-check":
             if args.seconds is not None and (args.seconds <= 0 or args.seconds > 86400):
@@ -48,6 +52,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except NotImplementedError:
         print("Bot runtime is not implemented yet; use runtime-check for offline verification.")
+        return 2
+    except KeyError:
+        print("Item not found. Check the ID and data directory.")
         return 2
     except (ValueError, OSError):
         print("Startup failed: check credentials, data directory and permissions.")

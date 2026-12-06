@@ -1,0 +1,169 @@
+import asyncio
+import sqlite3
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from avito_worker.adapters.storage.files import FileArtifactStore
+from avito_worker.adapters.storage.sqlite import Conversation, Database, open_database
+from avito_worker.domain.errors import StaleRevisionError
+from avito_worker.domain.models import Draft, Item, Photo
+
+
+def new_item():
+    now = datetime.now(timezone(timedelta(hours=3)))
+    return Item(id=uuid4(), owner_id=42, created_at=now, updated_at=now)
+
+
+async def test_migrations_and_item_survive_reopen(tmp_path):
+    path = tmp_path / "nested" / "app.sqlite3"
+    database = Database(path)
+    assert database.schema_version() == 0
+    assert not path.parent.exists()
+    assert database.migrate() == 1
+    original = new_item().model_copy(update={"purchase_price": Decimal("12.34")})
+    await database.create(original)
+
+    reopened = open_database(path)
+    assert await reopened.get(original.id) == original
+    with reopened.transaction(write=False) as connection:
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        row = connection.execute(
+            "SELECT purchase_kopecks, created_at FROM items WHERE id = ?", (str(original.id),)
+        ).fetchone()
+        assert tuple(row) == (1234, original.created_at.astimezone(UTC).isoformat())
+        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
+
+
+async def test_item_revision_and_photo_write_are_atomic(tmp_path):
+    database = open_database(tmp_path / "app.sqlite3")
+    original_photo = Photo(id=uuid4(), sha256="hash", original_path="originals/photo.jpg")
+    item = new_item().model_copy(update={"photos": [original_photo]})
+    await database.create(item)
+    modified = item.model_copy(
+        update={
+            "revision": 2,
+            "photos": [original_photo.model_copy(update={"sha256": "changed"})],
+        }
+    )
+    with pytest.raises(ValueError, match="immutable"):
+        await database.save(modified, expected_revision=1)
+    assert await database.get(item.id) == item
+    modified = item.model_copy(update={"revision": 2})
+    await database.save(modified, expected_revision=1)
+    with pytest.raises(StaleRevisionError):
+        await database.save(modified, expected_revision=1)
+
+
+async def test_intake_receipt_and_owner_check_share_transaction(tmp_path):
+    path = tmp_path / "app.sqlite3"
+    database = open_database(path)
+    item = new_item()
+    wrong_conversation = Conversation(item.owner_id + 1, item.id, "collecting")
+    with pytest.raises(ValueError, match="owners differ"):
+        await database.apply_intake(123, wrong_conversation, item=item)
+    assert not await database.has_processed_update(123)
+    conversation = Conversation(item.owner_id, item.id, "collecting", {"album_keys": []})
+    results = await asyncio.gather(
+        database.apply_intake(123, conversation, item=item),
+        database.apply_intake(123, conversation, item=item),
+    )
+    assert sorted(results) == [False, True]
+    reopened = open_database(path)
+    assert await reopened.get_conversation(item.owner_id) == conversation
+    assert await reopened.has_processed_update(123)
+    with pytest.raises(sqlite3.IntegrityError):
+        await reopened.apply_intake(124, wrong_conversation)
+    assert not await reopened.has_processed_update(124)
+
+
+async def test_draft_versions_are_immutable_and_use_current_item_revision(tmp_path):
+    database = open_database(tmp_path / "app.sqlite3")
+    item = new_item()
+    await database.create(item)
+    draft = Draft(
+        item_id=item.id, item_revision=1, version=1, title="Title", description="Description",
+        price=Decimal("1000.20"), photo_ids=[],
+    )
+    await database.save_draft(draft)
+    await database.save(item.model_copy(update={"revision": 2}), expected_revision=1)
+    with pytest.raises(StaleRevisionError):
+        await database.save_draft(draft.model_copy(update={"version": 2}))
+    draft_v2 = draft.model_copy(update={"item_revision": 2, "version": 2})
+    await database.save_draft(draft_v2)
+    assert await database.get_draft(item.id, 1) == draft
+    assert await database.get_draft(item.id) == draft_v2
+
+
+async def test_original_replay_and_output_replacement(tmp_path, monkeypatch):
+    store = FileArtifactStore(tmp_path)
+    item_id = uuid4()
+    photo = await store.write_original(item_id, "photo.jpg", b"original")
+    assert await store.write_original(item_id, "photo.jpg", b"original") == photo
+    with pytest.raises(FileExistsError):
+        await store.write_original(item_id, "photo.jpg", b"changed")
+    assert await store.read(photo) == b"original"
+
+    output = await store.write(item_id, "result.json", b"old")
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("replacement failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("avito_worker.adapters.storage.files.os.replace", fail_replace)
+        with pytest.raises(OSError, match="replacement failed"):
+            await store.write(item_id, "result.json", b"new")
+    assert await store.read(output) == b"old"
+    assert list((tmp_path / output.parent).iterdir()) == [tmp_path / output]
+    await store.write(item_id, "result.json", b"new")
+    assert await store.read(output) == b"new"
+
+
+async def test_paths_reject_escape_components_and_symlinks(tmp_path):
+    root, outside = tmp_path / "data", tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "private"
+    target.write_bytes(b"private")
+    store = FileArtifactStore(root)
+    item_id = uuid4()
+    with pytest.raises(ValueError):
+        await store.write_original(item_id, "../private", b"changed")
+    with pytest.raises(ValueError):
+        await store.read(target)
+    photo = await store.write_original(item_id, "photo.jpg", b"original")
+    (root / photo.parent / "escape.jpg").symlink_to(target)
+    with pytest.raises(OSError):
+        await store.read(photo.with_name("escape.jpg"))
+    with pytest.raises(OSError):
+        await store.write_original(item_id, "escape.jpg", b"changed")
+    (root / photo.parent.parent / "runs").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        await store.write(item_id, "private", b"changed")
+    assert target.read_bytes() == b"private"
+
+
+def test_migration_rejects_newer_schema(tmp_path):
+    database = open_database(tmp_path / "app.sqlite3")
+    with database.transaction() as connection:
+        connection.execute("INSERT INTO schema_migrations VALUES (99, 'future')")
+    assert database.schema_version() == 99
+    with pytest.raises(RuntimeError, match="newer"):
+        database.migrate()
+
+
+async def test_draft_rejects_another_owners_photo(tmp_path):
+    database = open_database(tmp_path / "app.sqlite3")
+    photo = Photo(id=uuid4(), sha256="hash", original_path="originals/photo.jpg")
+    photographer = new_item().model_copy(update={"photos": [photo]})
+    item = new_item().model_copy(update={"owner_id": photographer.owner_id + 1})
+    await database.create(photographer)
+    await database.create(item)
+    draft = Draft(
+        item_id=item.id, item_revision=1, version=1, title="Title", description="Description",
+        price=Decimal("1000.20"), photo_ids=[photo.id],
+    )
+    with pytest.raises(ValueError, match="another item"):
+        await database.save_draft(draft)
+    assert await database.get_draft(item.id) is None

@@ -1,8 +1,423 @@
-"""Migrations, foreign keys, transactions, busy timeout and repository wiring."""
+"""SQLite transactions for items, conversations, drafts and stage attempts."""
 
-from avito_worker.domain.errors import FeatureNotImplementedError
+import asyncio
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from importlib.resources import files
+from pathlib import Path
+from uuid import UUID
+
+from avito_worker.application.dependencies import changed_stages, downstream
+from avito_worker.domain.conversation import Conversation as Conversation
+from avito_worker.domain.errors import StaleRevisionError
+from avito_worker.domain.models import Draft, Item, Photo, StageName, StageRun
+
+STAGE_LEASE = timedelta(minutes=10)
 
 
-def open_database(*args: object, **kwargs: object) -> None:
-    """TODO: replace placeholder signature with the stage contract during implementation."""
-    raise FeatureNotImplementedError("adapters/storage/sqlite.py: implementation pending")
+def _utc(value: datetime) -> str:
+    if value.utcoffset() is None:
+        raise ValueError("A timezone-aware timestamp is required")
+    return value.astimezone(UTC).isoformat()
+
+
+def _kopecks(value: Decimal | None) -> int | None:
+    if value is None:
+        return None
+    amount = value * 100
+    if amount != amount.to_integral_value():
+        raise ValueError("Money must be expressible in whole kopecks")
+    return int(amount)
+
+
+def _rubles(value: int | None) -> Decimal | None:
+    return Decimal(value).scaleb(-2) if value is not None else None
+
+
+def _relative(value: str | None) -> str | None:
+    if value is not None:
+        path = Path(value)
+        if path.is_absolute() or ".." in path.parts or not path.parts:
+            raise ValueError("Expected a relative storage path")
+    return value
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    @contextmanager
+    def transaction(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, isolation_level=None, timeout=5)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def migrate(self) -> int:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        migrations = files(__package__) / "migrations"
+        with self.transaction() as connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+            version = self._schema_version(connection)
+            scripts = sorted(p for p in migrations.iterdir() if p.name.endswith(".sql"))
+            latest = int(scripts[-1].name.split("_", 1)[0])
+            if version > latest:
+                raise RuntimeError("Database schema is newer than this application")
+            for script in scripts:
+                number = int(script.name.split("_", 1)[0])
+                if number <= version:
+                    continue
+                statement = ""
+                for line in script.read_text(encoding="utf-8").splitlines(keepends=True):
+                    statement += line
+                    if sqlite3.complete_statement(statement):
+                        connection.execute(statement)
+                        statement = ""
+                if statement.strip():
+                    raise RuntimeError("Incomplete SQL migration")
+                connection.execute(
+                    "INSERT INTO schema_migrations VALUES (?, ?)",
+                    (number, _utc(datetime.now(UTC))),
+                )
+                version = number
+            return version
+
+    @staticmethod
+    def _schema_version(connection: sqlite3.Connection) -> int:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not exists:
+            return 0
+        return connection.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+        ).fetchone()[0]
+
+    def schema_version(self) -> int:
+        if not self.path.exists():
+            return 0
+        connection = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            return self._schema_version(connection)
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _get(connection: sqlite3.Connection, item_id: UUID) -> Item:
+        row = connection.execute("SELECT * FROM items WHERE id = ?", (str(item_id),)).fetchone()
+        if row is None:
+            raise KeyError(item_id)
+        photos = []
+        for photo_row in connection.execute(
+            "SELECT * FROM photos WHERE item_id = ? AND position IS NOT NULL ORDER BY position",
+            (str(item_id),),
+        ):
+            photo = dict(photo_row)
+            del photo["item_id"], photo["position"]
+            photo["transform"] = json.loads(photo["transform"])
+            photos.append(Photo.model_validate(photo))
+        item = dict(row)
+        item["facts"] = json.loads(item["facts"])
+        item["purchase_price"] = _rubles(item.pop("purchase_kopecks"))
+        return Item.model_validate(item | {"photos": photos})
+
+    async def get(self, item_id: UUID) -> Item:
+        def query() -> Item:
+            with self.transaction(write=False) as connection:
+                return self._get(connection, item_id)
+
+        return await asyncio.to_thread(query)
+
+    @staticmethod
+    def _write_photos(connection: sqlite3.Connection, item: Item) -> None:
+        # Keep departed photos addressable by historical draft versions.
+        connection.execute("UPDATE photos SET position = NULL WHERE item_id = ?", (str(item.id),))
+        for position, photo in enumerate(item.photos):
+            result = connection.execute(
+                """
+                INSERT INTO photos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET position = excluded.position,
+                    processed_path = excluded.processed_path, role = excluded.role,
+                    transform = excluded.transform, schema_version = excluded.schema_version
+                WHERE photos.item_id = excluded.item_id
+                    AND photos.original_path = excluded.original_path
+                    AND photos.sha256 = excluded.sha256
+                    AND photos.position IS NULL
+                """,
+                (str(photo.id), str(item.id), position, _relative(photo.original_path),
+                 _relative(photo.processed_path), photo.sha256, photo.role,
+                 json.dumps(photo.transform), photo.schema_version),
+            )
+            if result.rowcount == 0:
+                raise ValueError("Photo originals are immutable and can appear once per item")
+
+    @staticmethod
+    def _invalidate(
+        connection: sqlite3.Connection, item_id: UUID, stages: set[StageName]
+    ) -> None:
+        connection.executemany(
+            "UPDATE stage_runs SET invalidated = 1 "
+            "WHERE item_id = ? AND stage = ? AND invalidated = 0",
+            [(str(item_id), stage) for stage in stages],
+        )
+
+    def _write_item(
+        self, connection: sqlite3.Connection, item: Item, expected_revision: int | None
+    ) -> None:
+        data = (
+            item.revision, item.status, json.dumps(item.model_dump(mode="json")["facts"]),
+            _kopecks(item.purchase_price), _utc(item.updated_at), item.schema_version,
+        )
+        if expected_revision is None:
+            if item.revision != 1:
+                raise ValueError("New items start at revision 1")
+            connection.execute(
+                "INSERT INTO items "
+                "(revision, status, facts, purchase_kopecks, updated_at, schema_version, "
+                "id, owner_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*data, str(item.id), item.owner_id, _utc(item.created_at)),
+            )
+            self._write_photos(connection, item)
+            return
+        previous = self._get(connection, item.id)
+        if previous.revision != expected_revision or item.revision != expected_revision + 1:
+            raise StaleRevisionError("Item revision changed")
+        if (previous.owner_id, previous.created_at) != (item.owner_id, item.created_at):
+            raise ValueError("Item owner and creation time are immutable")
+        connection.execute(
+            "UPDATE items SET revision = ?, status = ?, facts = ?, purchase_kopecks = ?, "
+            "updated_at = ?, schema_version = ? WHERE id = ?",
+            (*data, str(item.id)),
+        )
+        self._write_photos(connection, item)
+        self._invalidate(connection, item.id, changed_stages(previous, item))
+
+    async def create(self, item: Item) -> None:
+        await self._save(item, None)
+
+    async def save(self, item: Item, *, expected_revision: int) -> None:
+        await self._save(item, expected_revision)
+
+    async def _save(self, item: Item, expected_revision: int | None) -> None:
+        def save() -> None:
+            with self.transaction() as connection:
+                self._write_item(connection, item, expected_revision)
+
+        await asyncio.to_thread(save)
+
+    async def get_conversation(self, owner_id: int) -> Conversation | None:
+        def query() -> Conversation | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    "SELECT * FROM conversations WHERE owner_id = ?", (owner_id,)
+                ).fetchone()
+                if not row:
+                    return None
+                return Conversation(
+                    owner_id, UUID(row["item_id"]) if row["item_id"] else None,
+                    row["state"], json.loads(row["data"]),
+                )
+
+        return await asyncio.to_thread(query)
+
+    async def has_processed_update(self, update_id: int) -> bool:
+        def query() -> bool:
+            with self.transaction(write=False) as connection:
+                return connection.execute(
+                    "SELECT 1 FROM processed_updates WHERE update_id = ?", (update_id,)
+                ).fetchone() is not None
+
+        return await asyncio.to_thread(query)
+
+    async def apply_intake(
+        self, update_id: int, conversation: Conversation, *,
+        item: Item | None = None, expected_revision: int | None = None,
+    ) -> bool:
+        def save() -> bool:
+            with self.transaction() as connection:
+                claimed = connection.execute(
+                    "INSERT INTO processed_updates VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    (update_id, _utc(datetime.now(UTC))),
+                )
+                if claimed.rowcount == 0:
+                    return False
+                if item is not None:
+                    if item.owner_id != conversation.owner_id:
+                        raise ValueError("Conversation and item owners differ")
+                    self._write_item(connection, item, expected_revision)
+                connection.execute(
+                    "INSERT INTO conversations VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(owner_id) DO UPDATE SET item_id = excluded.item_id, "
+                    "state = excluded.state, data = excluded.data",
+                    (conversation.owner_id,
+                     str(conversation.item_id) if conversation.item_id else None,
+                     conversation.state, json.dumps(conversation.data)),
+                )
+                return True
+
+        return await asyncio.to_thread(save)
+
+    async def save_draft(self, draft: Draft) -> None:
+        def save() -> None:
+            with self.transaction() as connection:
+                item = self._get(connection, draft.item_id)
+                if item.revision != draft.item_revision:
+                    raise StaleRevisionError("Draft targets an outdated item")
+                if not set(draft.photo_ids).issubset({photo.id for photo in item.photos}):
+                    raise ValueError("Draft photo belongs to another item")
+                version = connection.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM drafts WHERE item_id = ?",
+                    (str(draft.item_id),),
+                ).fetchone()[0]
+                if draft.version != version + 1:
+                    raise StaleRevisionError("Draft revision changed")
+                connection.execute(
+                    "INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (str(draft.item_id), draft.version, draft.item_revision, draft.title,
+                     draft.description, _kopecks(draft.price),
+                     json.dumps([str(i) for i in draft.photo_ids]),
+                     _utc(draft.approved_at) if draft.approved_at else None, draft.schema_version),
+                )
+
+        await asyncio.to_thread(save)
+
+    async def get_draft(self, item_id: UUID, version: int | None = None) -> Draft | None:
+        def query() -> Draft | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    "SELECT * FROM drafts WHERE item_id = ? AND (? IS NULL OR version = ?) "
+                    "ORDER BY version DESC LIMIT 1",
+                    (str(item_id), version, version),
+                ).fetchone()
+                if row is None:
+                    return None
+                draft = dict(row)
+                draft["price"] = _rubles(draft.pop("price_kopecks"))
+                draft["photo_ids"] = json.loads(draft["photo_ids"])
+                return Draft.model_validate(draft)
+
+        return await asyncio.to_thread(query)
+
+    @staticmethod
+    def _stage_run(row: sqlite3.Row) -> StageRun:
+        data = dict(row)
+        del data["invalidated"], data["item_revision"], data["input_json"]
+        return StageRun.model_validate(data)
+
+    async def current_runs(self, item_id: UUID) -> dict[StageName, StageRun]:
+        def query() -> dict[StageName, StageRun]:
+            with self.transaction(write=False) as connection:
+                return {
+                    StageName(row["stage"]): self._stage_run(row)
+                    for row in connection.execute(
+                        "SELECT * FROM stage_runs WHERE item_id = ? "
+                        "AND status = 'succeeded' AND invalidated = 0",
+                        (str(item_id),),
+                    )
+                }
+
+        return await asyncio.to_thread(query)
+
+    async def claim_run(
+        self, run: StageRun, *, revision: int, input_json: str,
+        dependency_ids: dict[StageName, UUID | None], force: bool,
+    ) -> StageRun:
+        def claim() -> StageRun:
+            with self.transaction() as connection:
+                if self._get(connection, run.item_id).revision != revision:
+                    raise StaleRevisionError("Item revision changed")
+                for stage, expected in dependency_ids.items():
+                    dependency = connection.execute(
+                        "SELECT id FROM stage_runs WHERE item_id = ? AND stage = ? "
+                        "AND status = 'succeeded' AND invalidated = 0", (str(run.item_id), stage),
+                    ).fetchone()
+                    if (UUID(dependency["id"]) if dependency else None) != expected:
+                        raise StaleRevisionError("Stage dependency changed")
+                active = connection.execute(
+                    "SELECT * FROM stage_runs WHERE item_id = ? AND stage = ? "
+                    "AND invalidated = 0 AND status IN ('succeeded', 'running')",
+                    (str(run.item_id), run.stage),
+                ).fetchall()
+                now = datetime.now(UTC)
+                for row in active:
+                    if row["status"] == "running":
+                        started = datetime.fromisoformat(row["started_at"])
+                        if row["item_revision"] == revision and now - started < STAGE_LEASE:
+                            raise RuntimeError("Stage is already running")
+                        connection.execute(
+                            "UPDATE stage_runs SET status = 'failed', error_code = 'interrupted', "
+                            "finished_at = ?, invalidated = 1 WHERE id = ?",
+                            (_utc(now), row["id"]),
+                        )
+                    elif not force and row["input_hash"] == run.input_hash:
+                        return self._stage_run(row)
+                connection.execute(
+                    "INSERT INTO stage_runs "
+                    "(id, item_id, item_revision, stage, input_hash, implementation_version, "
+                    "input_json, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)",
+                    (str(run.id), str(run.item_id), revision, run.stage, run.input_hash,
+                     run.implementation_version, input_json, _utc(now)),
+                )
+                return run.model_copy(update={"started_at": now})
+
+        return await asyncio.to_thread(claim)
+
+    async def finish_run(
+        self, run: StageRun, *, output_path: str | None = None, error_code: str | None = None
+    ) -> StageRun:
+        def finish() -> StageRun:
+            with self.transaction() as connection:
+                row = connection.execute(
+                    "SELECT * FROM stage_runs WHERE id = ?", (str(run.id),)
+                ).fetchone()
+                if row is None or row["status"] != "running":
+                    raise StaleRevisionError("Stage attempt is no longer active")
+                item = self._get(connection, run.item_id)
+                stale = row["invalidated"] or item.revision != row["item_revision"]
+                error = "stale_revision" if stale else error_code
+                if not error:
+                    self._invalidate(connection, run.item_id, downstream(run.stage))
+                now = _utc(datetime.now(UTC))
+                saved = connection.execute(
+                    "UPDATE stage_runs SET status = ?, output_path = ?, error_code = ?, "
+                    "finished_at = ?, invalidated = ? WHERE id = ? RETURNING *",
+                    ("failed" if error else "succeeded", _relative(output_path), error,
+                     now, int(bool(stale)), str(run.id)),
+                ).fetchone()
+                return self._stage_run(saved)
+
+        saved = await asyncio.to_thread(finish)
+        if saved.error_code == "stale_revision":
+            raise StaleRevisionError("Stage input changed during execution")
+        return saved
+
+    async def get_run(self, run_id: UUID) -> StageRun | None:
+        def query() -> StageRun | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    "SELECT * FROM stage_runs WHERE id = ?", (str(run_id),)
+                ).fetchone()
+                return self._stage_run(row) if row else None
+
+        return await asyncio.to_thread(query)
+
+
+def open_database(path: Path) -> Database:
+    database = Database(path)
+    database.migrate()
+    return database

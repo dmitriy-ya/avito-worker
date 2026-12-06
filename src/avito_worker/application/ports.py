@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
-from avito_worker.domain.models import Comparable, Draft, Fact, Item, Photo, StageRun
+from avito_worker.domain.models import Comparable, Draft, Fact, Item, Photo, StageName, StageRun
 
 
 class ItemRepository(Protocol):
@@ -14,8 +14,16 @@ class ItemRepository(Protocol):
 
 
 class StageRepository(Protocol):
-    async def find_success(self, item_id: UUID, input_hash: str) -> StageRun | None: ...
-    async def save(self, run: StageRun) -> None: ...
+    async def current_runs(self, item_id: UUID) -> dict[StageName, StageRun]: ...
+
+    async def claim_run(
+        self, run: StageRun, *, revision: int, input_json: str,
+        dependency_ids: dict[StageName, UUID | None], force: bool,
+    ) -> StageRun: ...
+
+    async def finish_run(
+        self, run: StageRun, *, output_path: str | None = None, error_code: str | None = None
+    ) -> StageRun: ...
 
 
 class ImageProcessor(Protocol):

@@ -7,8 +7,8 @@
 
 ## Текущее состояние
 
-Этап 1 реализован: конфигурация, офлайн-диагностика, безопасные логи, блокировка второго
-процесса и корректная остановка. Остальные этапы пока в разработке. `bot` ещё не запускает
+Этапы 1–2 реализованы: окружение, диагностика, блокировка процесса, SQLite, файловое
+хранилище и независимый запуск этапов с кешем и версиями. Telegram и обработка фото в разработке. `bot` ещё не запускает
 полный сценарий. Список закрытых этапов и инструкции проверки — в [CHECKS.md](docs/CHECKS.md).
 
 ## Установка и локальная проверка
@@ -18,6 +18,7 @@ Python 3.12+ и [uv](https://docs.astral.sh/uv/). Из корня проекта
 ```sh
 uv sync --frozen --extra dev
 .venv/bin/python -m avito_worker doctor
+.venv/bin/python -m avito_worker db init
 .venv/bin/python -m pytest
 .venv/bin/ruff check .
 .venv/bin/python -m avito_worker runtime-check --seconds 2
