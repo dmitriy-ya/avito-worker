@@ -72,6 +72,7 @@ def register(
                 ItemStatus.NEEDS_INPUT: "нужны размер или состояние",
                 ItemStatus.PRELIMINARY: "нужна цена или подтверждение",
                 ItemStatus.QUEUED: "в очереди",
+                ItemStatus.PUBLISHED: "опубликована",
             }
             lines = [f"Партия {batch.item_id}"]
             pending = []

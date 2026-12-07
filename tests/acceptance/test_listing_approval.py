@@ -83,5 +83,38 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     with db.transaction(write=False) as con:
         assert con.execute("SELECT COUNT(*) FROM queue_entries").fetchone()[0] == 1
         assert con.execute("SELECT COUNT(*) FROM reminder_jobs").fetchone()[0] == 1
+
+    await dispatcher.feed_update(bot, message(13, 106, text="/queue"))
+    menu = session.outbound[-1]
+    assert "Куртка · 2190.50 ₽" in menu.text
+    open_card, publish = menu.reply_markup.inline_keyboard[0]
+    assert publish.text == "Опубликовано"
+    await dispatcher.feed_update(bot, callback(14, open_card.callback_data))
+    assert "Куртка на застёжке." in session.outbound[-1].text
+    assert confirmation(session.outbound[-1]) == publish.callback_data
+    await dispatcher.feed_update(bot, callback(15, publish.callback_data, user=999))
+    assert await db.get_publication(OWNER, item_id) is None
+
+    await dispatcher.feed_update(bot, callback(16, publish.callback_data))
+    record = await db.get_publication(OWNER, item_id)
+    assert record.asking_price == Decimal("2190.50")
+    assert record.facts["size"].value == "L"
+    assert record.draft_version == draft.version
+    assert record.purchase_price is None
+    assert await db.get_publication(999, item_id) is None
+    assert (await db.get(item_id)).status == ItemStatus.PUBLISHED
+    with db.transaction(write=False) as con:
+        assert con.execute("SELECT status FROM queue_entries").fetchone()[0] == "done"
+        assert con.execute("SELECT status FROM reminder_jobs").fetchone()[0] == "cancelled"
+        assert con.execute("SELECT asking_price_kopecks FROM publications").fetchone()[0] == 219050
+
+    await dispatcher.emit_shutdown()
+    dispatcher, db = restart(vision=vision, market_search=search, editor=editor)
+    await dispatcher.feed_update(bot, callback(17, publish.callback_data))
+    assert await db.get_publication(OWNER, item_id) == record
+    with db.transaction(write=False) as con:
+        assert con.execute("SELECT COUNT(*) FROM publications").fetchone()[0] == 1
+    await dispatcher.feed_update(bot, message(18, 107, text="/queue"))
+    assert session.outbound[-1].text == "Очередь пуста."
     editor.rewrite.assert_awaited_once()
     search.search.assert_awaited_once()

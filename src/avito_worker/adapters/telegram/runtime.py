@@ -27,7 +27,7 @@ from avito_worker.adapters.storage.files import FileArtifactStore, build_artifac
 from avito_worker.adapters.storage.sqlite import Database, open_database
 from avito_worker.adapters.telegram.access import build_owner_guard
 from avito_worker.adapters.telegram.connectivity import verify_connection
-from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos
+from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos, queue
 from avito_worker.application.batches import BatchGrouper, BatchService
 from avito_worker.application.intake import IncomingPhotoError, IntakeService
 from avito_worker.application.ports import ListingEditor, MarketSearch, Recognizer
@@ -109,6 +109,7 @@ def build_dispatcher(
         on_batch_finished=on_batch_finished,
     )
     listings.register(router, listing_messages, market_search or build_search_provider(settings))
+    queue.register(router, db, store, listing_messages.policy.timezone)
     dispatcher.include_router(router)
     dispatcher.include_router(photo_router)
     return dispatcher

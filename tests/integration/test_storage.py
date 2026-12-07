@@ -4,13 +4,16 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from importlib.resources import files
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Conversation, Database, open_database
+from avito_worker.application.queue import QueuePolicy
+from avito_worker.domain.batches import PreliminaryDraft
 from avito_worker.domain.errors import StaleRevisionError
-from avito_worker.domain.models import Draft, Item, Photo
+from avito_worker.domain.models import Draft, Item, ItemStatus, Photo
 
 
 def new_item():
@@ -23,7 +26,7 @@ async def test_migrations_and_item_survive_reopen(tmp_path):
     database = Database(path)
     assert database.schema_version() == 0
     assert not path.parent.exists()
-    assert database.migrate() == 2
+    assert database.migrate() == 3
     original = new_item().model_copy(update={"purchase_price": Decimal("12.34")})
     await database.create(original)
 
@@ -35,7 +38,7 @@ async def test_migrations_and_item_survive_reopen(tmp_path):
             "SELECT purchase_kopecks, created_at FROM items WHERE id = ?", (str(original.id),)
         ).fetchone()
         assert tuple(row) == (1234, original.created_at.astimezone(UTC).isoformat())
-        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
 
 
 async def test_batch_migration_preserves_existing_collection(tmp_path):
@@ -54,11 +57,64 @@ async def test_batch_migration_preserves_existing_collection(tmp_path):
     assert await database.apply_intake(1, conversation, item=item)
 
     updated = open_database(path)
-    assert updated.schema_version() == 2
+    assert updated.schema_version() == 3
     assert await updated.get(item.id) == item
     assert await updated.get_conversation(item.owner_id) == conversation
     assert await updated.latest_item_with_photos(item.owner_id) == item
     assert await updated.get_batch(item.owner_id, item.id) is None
+
+
+async def test_publications_migration_preserves_queue_and_records_known_cost_once(tmp_path):
+    path = tmp_path / "app.sqlite3"
+    migrations = files("avito_worker.adapters.storage") / "migrations"
+    with sqlite3.connect(path) as connection:
+        for name in ("001_initial.sql", "002_batches.sql"):
+            connection.executescript((migrations / name).read_text(encoding="utf-8"))
+        connection.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, "
+                           "applied_at TEXT NOT NULL)")
+        connection.executemany("INSERT INTO schema_migrations VALUES (?, ?)", [
+            (version, "2026-03-15T00:00:00Z") for version in (1, 2)
+        ])
+
+    database = Database(path)
+    owner = 42
+    now = datetime(2026, 12, 7, 8, tzinfo=UTC)
+    photo = Photo(
+        id=uuid4(), sha256="synthetic", original_path="originals/photo.jpg",
+        processed_path="processed/photo.jpg",
+    )
+    item = Item(
+        id=uuid4(), owner_id=owner, photos=[photo], purchase_price=Decimal("480.09"),
+        status=ItemStatus.PRELIMINARY, created_at=now, updated_at=now,
+    )
+    await database.create(item)
+    await database.save_preliminary_item(
+        item.model_copy(update={"revision": 2}),
+        PreliminaryDraft(
+            item_id=item.id, item_revision=2, title="Куртка", description="Описание куртки",
+            price=Decimal("1090.03"), photo_ids=[photo.id],
+        ),
+        expected_revision=1,
+    )
+    policy = QueuePolicy(ZoneInfo("Europe/Moscow"), (12,), days=7, daily_limit=3)
+    queued = await database.approve_listing(owner, item.id, 2, now, policy)
+
+    upgraded = open_database(path)
+    assert upgraded.schema_version() == 3
+    assert [row.queue_id for row in await upgraded.list_active_queue(owner, offset=0, limit=8)] == [
+        queued.id,
+    ]
+    with pytest.raises(StaleRevisionError):
+        await upgraded.mark_published(999, queued.id, now)
+    records = await asyncio.gather(
+        upgraded.mark_published(owner, queued.id, now),
+        upgraded.mark_published(owner, queued.id, now + timedelta(seconds=1)),
+    )
+    record = records[0]
+    assert records[1] == record == await upgraded.get_publication(owner, item.id)
+    assert record.purchase_price == Decimal("480.09")
+    assert record.asking_price == Decimal("1090.03")
+    assert record.draft_version == queued.draft_version
 
 
 async def test_item_revision_and_photo_write_are_atomic(tmp_path):

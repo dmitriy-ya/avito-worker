@@ -194,7 +194,9 @@ def register(
         elif item.status in {ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}:
             await messages.show(message, item)
         elif item.status == ItemStatus.QUEUED:
-            await message.answer("Объявление сохранено в очереди напоминаний.")
+            await message.answer("Объявление сохранено в очереди напоминаний. Открыть /queue.")
+        elif item.status == ItemStatus.PUBLISHED:
+            await message.answer("Объявление отмечено как опубликованное.")
         else:
             await message.answer("Подготовка текста для этой карточки недоступна.")
 
@@ -219,7 +221,7 @@ def register(
                     callback.from_user.id, item_id, revision, datetime.now(UTC), messages.policy,
                 )
                 slot = entry.scheduled_at.astimezone(messages.policy.timezone)
-                await message.answer(f"Объявление в очереди. Слот — {slot:%d.%m %H:%M}.")
+                await message.answer(f"Объявление в очереди. Слот — {slot:%d.%m %H:%M}.\n/queue")
                 return
             item = await service.find(callback.from_user.id, item_id)
             if item is None or item.status != ItemStatus.PRELIMINARY or item.revision != revision:

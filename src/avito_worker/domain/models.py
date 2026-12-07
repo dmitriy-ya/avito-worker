@@ -142,6 +142,25 @@ class QueueEntry(Contract):
     last_reminded_at: AwareDatetime | None = None
 
 
+class QueueListing(BaseModel):
+    queue_id: UUID
+    title: str
+    price: Decimal = Field(gt=0)
+    scheduled_at: AwareDatetime
+
+
+class Publication(BaseModel):
+    item_id: UUID
+    owner_id: int
+    queue_id: UUID
+    draft_version: int = Field(ge=1)
+    title: str
+    facts: dict[str, Fact]
+    asking_price: Decimal = Field(gt=0)
+    purchase_price: Decimal | None = Field(default=None, ge=0)
+    published_at: AwareDatetime
+
+
 class StageRun(Contract):
     id: UUID
     item_id: UUID

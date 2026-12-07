@@ -3,10 +3,11 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from avito_worker.domain.errors import FeatureNotImplementedError
+from avito_worker.domain.models import Draft, Publication, QueueListing
 
 
 class QueueFullError(ValueError):
@@ -41,6 +42,13 @@ class QueuePolicy:
         raise QueueFullError("Очередь заполнена на ближайшие дни. Черновик сохранён.")
 
 
-async def mark_published(item_id: UUID) -> None:
-    """Record manual publication once the management flow is available."""
-    raise FeatureNotImplementedError("Manual publication confirmation: plan step 8")
+class QueueRepository(Protocol):
+    async def list_active_queue(
+        self, owner_id: int, *, offset: int, limit: int,
+    ) -> list[QueueListing]: ...
+
+    async def queued_package(self, owner_id: int, queue_id: UUID) -> tuple[Draft, list[str]]: ...
+
+    async def mark_published(
+        self, owner_id: int, queue_id: UUID, published_at: datetime,
+    ) -> Publication: ...

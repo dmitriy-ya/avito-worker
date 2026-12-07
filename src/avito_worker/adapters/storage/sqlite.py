@@ -21,7 +21,9 @@ from avito_worker.domain.models import (
     Item,
     ItemStatus,
     Photo,
+    Publication,
     QueueEntry,
+    QueueListing,
     StageName,
     StageRun,
 )
@@ -522,14 +524,136 @@ class Database:
                     "ORDER BY version DESC LIMIT 1",
                     (str(item_id), version, version),
                 ).fetchone()
-                if row is None:
-                    return None
-                draft = dict(row)
-                draft["price"] = _rubles(draft.pop("price_kopecks"))
-                draft["photo_ids"] = json.loads(draft["photo_ids"])
-                return Draft.model_validate(draft)
+                return self._draft(row) if row is not None else None
 
         return await asyncio.to_thread(query)
+
+    @staticmethod
+    def _draft(row: sqlite3.Row) -> Draft:
+        draft = dict(row)
+        draft["price"] = _rubles(draft.pop("price_kopecks"))
+        draft["photo_ids"] = json.loads(draft["photo_ids"])
+        return Draft.model_validate(draft)
+
+    async def list_active_queue(
+        self, owner_id: int, *, offset: int, limit: int,
+    ) -> list[QueueListing]:
+        def query() -> list[QueueListing]:
+            with self.transaction(write=False) as connection:
+                rows = connection.execute(
+                    "SELECT q.id AS queue_id, q.scheduled_at, d.title, d.price_kopecks "
+                    "FROM queue_entries AS q "
+                    "JOIN items AS i ON i.id = q.item_id "
+                    "JOIN drafts AS d ON d.item_id = q.item_id AND d.version = q.draft_version "
+                    "WHERE i.owner_id = ? AND i.status = 'queued' "
+                    "AND q.status IN ('scheduled', 'snoozed') "
+                    "ORDER BY q.scheduled_at, q.id LIMIT ? OFFSET ?",
+                    (owner_id, limit, offset),
+                )
+                return [
+                    QueueListing(
+                        queue_id=row["queue_id"], scheduled_at=row["scheduled_at"],
+                        title=row["title"], price=_rubles(row["price_kopecks"]),
+                    )
+                    for row in rows
+                ]
+
+        return await asyncio.to_thread(query)
+
+    @staticmethod
+    def _queued_draft(
+        connection: sqlite3.Connection, owner_id: int, queue_id: UUID,
+    ) -> Draft:
+        row = connection.execute(
+            "SELECT d.* FROM queue_entries AS q "
+            "JOIN items AS i ON i.id = q.item_id "
+            "JOIN drafts AS d ON d.item_id = q.item_id AND d.version = q.draft_version "
+            "WHERE q.id = ? AND i.owner_id = ? AND i.status = 'queued' "
+            "AND q.status IN ('scheduled', 'snoozed') AND d.approved_at IS NOT NULL "
+            "AND i.revision = d.item_revision + 1",
+            (str(queue_id), owner_id),
+        ).fetchone()
+        if row is None:
+            raise StaleRevisionError("Listing no longer in queue")
+        return Database._draft(row)
+
+    async def queued_package(self, owner_id: int, queue_id: UUID) -> tuple[Draft, list[str]]:
+        def query() -> tuple[Draft, list[str]]:
+            with self.transaction(write=False) as connection:
+                draft = self._queued_draft(connection, owner_id, queue_id)
+                item = self._get(connection, draft.item_id)
+                paths = {
+                    photo.id: photo.processed_path for photo in item.photos if photo.processed_path
+                }
+                if not set(draft.photo_ids) <= paths.keys():
+                    raise FileNotFoundError("Approved photos missing")
+                return draft, [paths[photo_id] for photo_id in draft.photo_ids]
+
+        return await asyncio.to_thread(query)
+
+    @staticmethod
+    def _publication(row: sqlite3.Row) -> Publication:
+        data = dict(row)
+        data["facts"] = json.loads(data["facts"])
+        data["asking_price"] = _rubles(data.pop("asking_price_kopecks"))
+        data["purchase_price"] = _rubles(data.pop("purchase_price_kopecks"))
+        return Publication.model_validate(data)
+
+    async def get_publication(self, owner_id: int, item_id: UUID) -> Publication | None:
+        def query() -> Publication | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    "SELECT * FROM publications WHERE owner_id = ? AND item_id = ?",
+                    (owner_id, str(item_id)),
+                ).fetchone()
+                return self._publication(row) if row else None
+
+        return await asyncio.to_thread(query)
+
+    async def mark_published(
+        self, owner_id: int, queue_id: UUID, published_at: datetime,
+    ) -> Publication:
+        timestamp = _utc(published_at)
+
+        def save() -> Publication:
+            with self.transaction() as connection:
+                key = str(queue_id)
+                existing = connection.execute(
+                    "SELECT * FROM publications WHERE owner_id = ? AND queue_id = ?",
+                    (owner_id, key),
+                ).fetchone()
+                if existing:
+                    return self._publication(existing)
+                draft = self._queued_draft(connection, owner_id, queue_id)
+                item = self._get(connection, draft.item_id)
+                record = Publication(
+                    item_id=item.id, owner_id=owner_id, queue_id=queue_id,
+                    draft_version=draft.version, title=draft.title, facts=item.facts,
+                    asking_price=draft.price, purchase_price=item.purchase_price,
+                    published_at=published_at.astimezone(UTC),
+                )
+                connection.execute(
+                    "INSERT INTO publications "
+                    "(item_id, owner_id, queue_id, draft_version, title, facts, "
+                    "asking_price_kopecks, purchase_price_kopecks, published_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (str(item.id), owner_id, key, draft.version, draft.title,
+                     json.dumps(item.model_dump(mode="json")["facts"]),
+                     _kopecks(draft.price), _kopecks(item.purchase_price), timestamp),
+                )
+                connection.execute("UPDATE queue_entries SET status = 'done' WHERE id = ?", (key,))
+                connection.execute(
+                    "UPDATE reminder_jobs SET status = 'cancelled', lease_until = NULL "
+                    "WHERE queue_id = ? AND status IN ('pending', 'running')",
+                    (key,),
+                )
+                self._write_item(connection, item.model_copy(update={
+                    "revision": item.revision + 1, "status": ItemStatus.PUBLISHED,
+                    "updated_at": record.published_at,
+                }), item.revision)
+                return record
+
+        return await asyncio.to_thread(save)
 
     @staticmethod
     def _stage_run(row: sqlite3.Row) -> StageRun:
