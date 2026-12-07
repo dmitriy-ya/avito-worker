@@ -17,6 +17,7 @@ class ComparableSearch:
         self, repository: ListingRepository, artifacts: ListingArtifacts, provider: MarketSearch,
     ) -> None:
         self.artifacts = artifacts
+        self.repository = repository
 
         async def collect(inputs: StageInput) -> list[dict]:
             return _OFFERS.dump_python(await provider.search(inputs.item), mode="json")
@@ -37,4 +38,6 @@ class ComparableSearch:
         )
         if run.status != "succeeded" or not run.output_path:
             raise RuntimeError("Search snapshot unavailable")
-        return _OFFERS.validate_json(await self.artifacts.read(run.output_path))
+        offers = _OFFERS.validate_json(await self.artifacts.read(run.output_path))
+        await self.repository.record_price_snapshot(run, offers)
+        return offers

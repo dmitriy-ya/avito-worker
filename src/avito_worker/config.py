@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     quiet_start_hour: int = Field(default=21, ge=0, le=23)
     quiet_end_hour: int = Field(default=10, ge=0, le=23)
     scheduler_poll_seconds: int = Field(default=30, ge=1)
+    reminder_interval_minutes: int = Field(default=1440, ge=1, le=10080)
 
     @field_validator(
         "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model",

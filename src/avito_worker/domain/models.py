@@ -84,6 +84,8 @@ class Comparable(Contract):
     observed_at: AwareDatetime
     match_reason: str
     price_kind: Literal["asking", "sold"] = "asking"
+    source: Literal["manual", "yandex"] = "manual"
+    relevance: Decimal | None = Field(default=None, ge=0, le=1)
 
 
 class SaleCosts(Contract):

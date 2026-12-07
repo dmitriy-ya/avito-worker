@@ -94,4 +94,8 @@ class ManualMarket:
         )
         if run.status != "succeeded" or not run.output_path:
             raise RuntimeError("Pricing run failed")
-        return PriceProposal.model_validate_json(await self.artifacts.read(run.output_path))
+        result = PriceProposal.model_validate_json(await self.artifacts.read(run.output_path))
+        await self.repository.record_price_snapshot(
+            run, [offer for offer in offers if offer.source == "manual"], result.recommended,
+        )
+        return result

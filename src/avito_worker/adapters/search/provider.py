@@ -111,6 +111,7 @@ def parse_results(
         if price is None:
             continue
         results[match[1]] = Comparable(
+            source="yandex",
             url=urlunsplit(("https", "www.avito.ru", url.path.rstrip("/"), "", "")),
             title=title[:200],
             price=price,

@@ -22,6 +22,7 @@ from avito_worker.adapters.images.validation import (
     InvalidImageError,
     build_image_inspector,
 )
+from avito_worker.adapters.scheduling.worker import run_worker
 from avito_worker.adapters.search.provider import build_search_provider
 from avito_worker.adapters.storage.files import FileArtifactStore, build_artifact_store
 from avito_worker.adapters.storage.sqlite import Database, open_database
@@ -143,9 +144,14 @@ async def run(settings: Settings) -> None:
             ).context())
             await verify_connection(bot)
             logger.info("bot_started")
+            reminder_worker = asyncio.create_task(run_worker(
+                bot, database, settings, settings.telegram_owner_id,
+            ))
             try:
                 await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
             finally:
+                reminder_worker.cancel()
+                await asyncio.gather(reminder_worker, return_exceptions=True)
                 logger.info("bot_stopped")
 
 

@@ -19,6 +19,10 @@ _PAGE_SIZE = 8
 _PREFIX = "queue:"
 
 
+def _remove_button(queue_id: UUID) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text="Убрать", callback_data=f"{_PREFIX}r:{queue_id.hex}")
+
+
 def _published_button(queue_id: UUID) -> InlineKeyboardButton:
     return InlineKeyboardButton(text="Опубликовано", callback_data=f"{_PREFIX}p:{queue_id.hex}")
 
@@ -56,6 +60,7 @@ def register(
                     text=f"Открыть №{number}", callback_data=f"{_PREFIX}o:{row.queue_id.hex}",
                 ),
                 _published_button(row.queue_id),
+                _remove_button(row.queue_id),
             ])
         if page > 1:
             lines += ["", f"Назад: /queue {page - 1}"]
@@ -72,7 +77,7 @@ def register(
             return
         try:
             action, key = callback.data.removeprefix(_PREFIX).split(":")
-            if action not in {"o", "p"}:
+            if action not in {"o", "p", "r"}:
                 raise ValueError
             queue_id = UUID(key)
         except ValueError:
@@ -81,7 +86,12 @@ def register(
         await callback.answer()
         message = callback.message
         try:
-            if action == "p":
+            if action == "r":
+                await queue_repo.remove_from_queue(
+                    callback.from_user.id, queue_id, datetime.now(UTC),
+                )
+                await message.answer("Объявление убрано из очереди. Черновик сохранён.")
+            elif action == "p":
                 record = await queue_repo.mark_published(
                     callback.from_user.id, queue_id, datetime.now(UTC),
                 )
@@ -96,7 +106,7 @@ def register(
                 await message.answer(
                     f"{draft.title}\n{draft.description}\nЦена: {draft.price:f} ₽",
                     reply_markup=InlineKeyboardMarkup(
-                        inline_keyboard=[[_published_button(queue_id)]],
+                        inline_keyboard=[[_published_button(queue_id), _remove_button(queue_id)]],
                     ),
                 )
         except StaleRevisionError:

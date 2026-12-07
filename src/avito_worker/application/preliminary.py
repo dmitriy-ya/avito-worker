@@ -12,7 +12,16 @@ from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.stages.recognition import recognize_item
 from avito_worker.domain.batches import Batch, ListingCopy, PreliminaryDraft
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
-from avito_worker.domain.models import Evidence, Fact, Item, ItemStatus, QueueEntry, StageName
+from avito_worker.domain.models import (
+    Comparable,
+    Evidence,
+    Fact,
+    Item,
+    ItemStatus,
+    QueueEntry,
+    StageName,
+    StageRun,
+)
 from avito_worker.domain.recognition import FactField, RecognitionError, RecognitionSnapshot
 
 
@@ -25,6 +34,9 @@ class ListingRepository(PipelineRepository, Protocol):
     async def approve_listing(
         self, owner_id: int, item_id: UUID, revision: int, now: datetime, policy: QueuePolicy,
     ) -> QueueEntry: ...
+    async def record_price_snapshot(
+        self, run: StageRun, offers: list[Comparable], recommendation: Decimal | None = None,
+    ) -> None: ...
 
 
 class ListingArtifacts(ArtifactStore, Protocol):

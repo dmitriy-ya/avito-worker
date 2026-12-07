@@ -14,6 +14,7 @@ class FactField(StrEnum):
     SIZE = "size"
     CONDITION = "condition"
     BRAND = "brand"
+    COLOR = "color"
     MATERIAL = "material"
     DEFECTS = "defects"
 

@@ -13,10 +13,12 @@ from uuid import UUID, uuid4
 
 from avito_worker.application.dependencies import changed_stages, downstream
 from avito_worker.application.queue import QueuePolicy
+from avito_worker.application.reminders import ReminderClaim
 from avito_worker.domain.batches import Batch, PreliminaryDraft
 from avito_worker.domain.conversation import Conversation as Conversation
 from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import (
+    Comparable,
     Draft,
     Item,
     ItemStatus,
@@ -611,6 +613,69 @@ class Database:
 
         return await asyncio.to_thread(query)
 
+    async def record_price_snapshot(
+        self, run: StageRun, offers: list[Comparable], recommendation: Decimal | None = None,
+    ) -> None:
+        def save() -> None:
+            with self.transaction() as connection:
+                connection.executemany(
+                    "INSERT INTO price_analogs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(run_id, position) DO NOTHING",
+                    [
+                        (str(run.id), str(run.item_id), position, offer.title,
+                         _kopecks(offer.price), offer.url, offer.source, offer.condition,
+                         str(offer.relevance) if offer.relevance is not None else None,
+                         _utc(offer.observed_at))
+                        for position, offer in enumerate(offers)
+                    ],
+                )
+                if run.stage == StageName.PRICING:
+                    connection.execute(
+                        "INSERT INTO price_estimates VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                        (str(run.id), str(run.item_id), _kopecks(recommendation)),
+                    )
+
+        await asyncio.to_thread(save)
+
+    @staticmethod
+    def _cancel_reminder_jobs(connection: sqlite3.Connection, queue_id: str) -> None:
+        connection.execute(
+            "UPDATE reminder_jobs SET status = 'cancelled', lease_until = NULL "
+            "WHERE queue_id = ? AND status IN ('pending', 'running')",
+            (queue_id,),
+        )
+
+    async def remove_from_queue(self, owner_id: int, queue_id: UUID, now: datetime) -> None:
+        def save() -> None:
+            with self.transaction() as connection:
+                draft = self._queued_draft(connection, owner_id, queue_id)
+                item = self._get(connection, draft.item_id)
+                row = connection.execute(
+                    "SELECT data FROM preliminary_drafts WHERE item_id = ? AND item_revision = ?",
+                    (str(item.id), draft.item_revision),
+                ).fetchone()
+                if row is None:
+                    raise StaleRevisionError("Original working draft missing")
+                editable = PreliminaryDraft.model_validate_json(row["data"])
+                updated = item.model_copy(update={
+                    "revision": item.revision + 1, "status": ItemStatus.PRELIMINARY,
+                    "updated_at": now,
+                })
+                self._write_item(connection, updated, item.revision)
+                connection.execute(
+                    "INSERT INTO preliminary_drafts VALUES (?, ?, ?)",
+                    (str(item.id), updated.revision, editable.model_copy(
+                        update={"item_revision": updated.revision},
+                    ).model_dump_json()),
+                )
+                key = str(queue_id)
+                connection.execute(
+                    "UPDATE queue_entries SET status = 'cancelled' WHERE id = ?", (key,),
+                )
+                self._cancel_reminder_jobs(connection, key)
+
+        await asyncio.to_thread(save)
+
     async def mark_published(
         self, owner_id: int, queue_id: UUID, published_at: datetime,
     ) -> Publication:
@@ -643,11 +708,7 @@ class Database:
                      _kopecks(draft.price), _kopecks(item.purchase_price), timestamp),
                 )
                 connection.execute("UPDATE queue_entries SET status = 'done' WHERE id = ?", (key,))
-                connection.execute(
-                    "UPDATE reminder_jobs SET status = 'cancelled', lease_until = NULL "
-                    "WHERE queue_id = ? AND status IN ('pending', 'running')",
-                    (key,),
-                )
+                self._cancel_reminder_jobs(connection, key)
                 self._write_item(connection, item.model_copy(update={
                     "revision": item.revision + 1, "status": ItemStatus.PUBLISHED,
                     "updated_at": record.published_at,
@@ -655,6 +716,102 @@ class Database:
                 return record
 
         return await asyncio.to_thread(save)
+
+    async def recover_reminders(self, owner_id: int) -> None:
+        def recover() -> None:
+            with self.transaction() as con:
+                con.execute(
+                    "UPDATE reminder_jobs SET status = 'uncertain', lease_until = NULL "
+                    "WHERE status = 'running' AND queue_id IN ("
+                    "SELECT q.id FROM queue_entries AS q JOIN items AS i ON i.id = q.item_id "
+                    "WHERE i.owner_id = ?)", (owner_id,),
+                )
+                con.execute(
+                    "UPDATE outbox SET status = 'uncertain' WHERE status = 'sending' "
+                    "AND event_key LIKE ?", (f"reminder:{owner_id}:%",),
+                )
+
+        await asyncio.to_thread(recover)
+
+    async def claim_reminder(
+        self, owner_id: int, now: datetime, interval: timedelta,
+    ) -> ReminderClaim | None:
+        timestamp = _utc(now)
+        next_time = _utc(now + interval)
+
+        def claim() -> ReminderClaim | None:
+            with self.transaction() as con:
+                last = con.execute(
+                    "SELECT value FROM settings WHERE owner_id = ? "
+                    "AND name = 'last_reminder_claim'",
+                    (owner_id,),
+                ).fetchone()
+                if last and datetime.fromisoformat(json.loads(last["value"])) + interval > now:
+                    return None
+                due = list(con.execute(
+                    "SELECT j.id, j.queue_id FROM reminder_jobs AS j "
+                    "JOIN queue_entries AS q ON q.id = j.queue_id "
+                    "JOIN items AS i ON i.id = q.item_id "
+                    "WHERE i.owner_id = ? AND i.status = 'queued' "
+                    "AND q.status IN ('scheduled', 'snoozed') "
+                    "AND j.status = 'pending' AND j.due_at <= ?",
+                    (owner_id, timestamp),
+                ))
+                if not due:
+                    return None
+                queues = {row["queue_id"] for row in due}
+                identifier = uuid4()
+                con.execute(
+                    "INSERT INTO outbox (event_key, payload, status) VALUES (?, ?, 'sending')",
+                    (f"reminder:{owner_id}:{identifier}", json.dumps({"time": timestamp})),
+                )
+                con.execute(
+                    "INSERT INTO settings (owner_id, name, value) "
+                    "VALUES (?, 'last_reminder_claim', ?) "
+                    "ON CONFLICT(owner_id, name) DO UPDATE SET value = excluded.value",
+                    (owner_id, json.dumps(timestamp)),
+                )
+                con.executemany(
+                    "UPDATE reminder_jobs SET status = 'running', attempts = attempts + 1 "
+                    "WHERE id = ?", [(row["id"],) for row in due],
+                )
+                con.executemany(
+                    "INSERT INTO reminder_jobs (id, queue_id, due_at, kind, status) "
+                    "VALUES (?, ?, ?, 'publication', 'pending')",
+                    [(str(uuid4()), queue, next_time) for queue in queues],
+                )
+                return ReminderClaim(
+                    id=identifier, owner_id=owner_id, item_count=len(queues),
+                    job_ids=tuple(UUID(row["id"]) for row in due), claimed_at=now,
+                )
+
+        return await asyncio.to_thread(claim)
+
+    async def finish_reminder(
+        self, claim: ReminderClaim, outcome: str, message_id: int | None = None,
+    ) -> None:
+        def save() -> None:
+            with self.transaction() as con:
+                updated = con.execute(
+                    "UPDATE outbox SET status = ?, telegram_message_ids = ? "
+                    "WHERE event_key = ? AND status = 'sending'",
+                    (outcome, json.dumps([message_id]) if message_id is not None else None,
+                     f"reminder:{claim.owner_id}:{claim.id}"),
+                )
+                if not updated.rowcount:
+                    return
+                con.executemany(
+                    "UPDATE reminder_jobs SET status = ? WHERE id = ? AND status = 'running'",
+                    [(outcome, str(job)) for job in claim.job_ids],
+                )
+                if message_id is not None:
+                    con.executemany(
+                        "UPDATE queue_entries SET last_reminded_at = ? WHERE id = "
+                        "(SELECT queue_id FROM reminder_jobs WHERE id = ?)",
+                        [(_utc(claim.claimed_at), str(job)) for job in claim.job_ids],
+                    )
+
+        await asyncio.to_thread(save)
 
     @staticmethod
     def _stage_run(row: sqlite3.Row) -> StageRun:

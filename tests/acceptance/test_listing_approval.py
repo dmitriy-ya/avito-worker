@@ -99,7 +99,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     await dispatcher.feed_update(bot, message(13, 106, text="/queue"))
     menu = session.outbound[-1]
     assert "Куртка · 2190.50 ₽" in menu.text
-    open_card, publish = menu.reply_markup.inline_keyboard[0]
+    open_card, publish, _ = menu.reply_markup.inline_keyboard[0]
     assert publish.text == "Опубликовано"
     await dispatcher.feed_update(bot, callback(14, open_card.callback_data))
     assert "Куртка с застёжкой." in session.outbound[-1].text

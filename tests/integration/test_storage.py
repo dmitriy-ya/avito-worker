@@ -11,6 +11,7 @@ import pytest
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Conversation, Database, open_database
 from avito_worker.application.queue import QueuePolicy
+from avito_worker.application.reminders import dispatch_due
 from avito_worker.domain.batches import PreliminaryDraft
 from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Draft, Item, ItemStatus, Photo
@@ -26,7 +27,7 @@ async def test_migrations_and_item_survive_reopen(tmp_path):
     database = Database(path)
     assert database.schema_version() == 0
     assert not path.parent.exists()
-    assert database.migrate() == 3
+    assert database.migrate() == 4
     original = new_item().model_copy(update={"purchase_price": Decimal("12.34")})
     await database.create(original)
 
@@ -38,7 +39,7 @@ async def test_migrations_and_item_survive_reopen(tmp_path):
             "SELECT purchase_kopecks, created_at FROM items WHERE id = ?", (str(original.id),)
         ).fetchone()
         assert tuple(row) == (1234, original.created_at.astimezone(UTC).isoformat())
-        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
 
 
 async def test_batch_migration_preserves_existing_collection(tmp_path):
@@ -57,7 +58,7 @@ async def test_batch_migration_preserves_existing_collection(tmp_path):
     assert await database.apply_intake(1, conversation, item=item)
 
     updated = open_database(path)
-    assert updated.schema_version() == 3
+    assert updated.schema_version() == 4
     assert await updated.get(item.id) == item
     assert await updated.get_conversation(item.owner_id) == conversation
     assert await updated.latest_item_with_photos(item.owner_id) == item
@@ -100,21 +101,60 @@ async def test_publications_migration_preserves_queue_and_records_known_cost_onc
     queued = await database.approve_listing(owner, item.id, 2, now, policy)
 
     upgraded = open_database(path)
-    assert upgraded.schema_version() == 3
+    assert upgraded.schema_version() == 4
     assert [row.queue_id for row in await upgraded.list_active_queue(owner, offset=0, limit=8)] == [
         queued.id,
     ]
+    await upgraded.remove_from_queue(owner, queued.id, now)
+    removed = await upgraded.get(item.id)
+    assert removed.status == ItemStatus.PRELIMINARY
+    assert (await upgraded.get_preliminary_draft(removed)).price == Decimal("1090.03")
+    assert not await upgraded.list_active_queue(owner, offset=0, limit=8)
+    with pytest.raises(StaleRevisionError):
+        await upgraded.mark_published(owner, queued.id, now)
+    queued = await upgraded.approve_listing(owner, item.id, removed.revision, now, policy)
+    due = queued.scheduled_at
+    interval = timedelta(days=1)
+    missed = await upgraded.claim_reminder(owner, due, interval)
+    assert missed is not None
+    restarted = open_database(path)
+    await restarted.recover_reminders(owner)
+    assert await restarted.claim_reminder(owner, due, interval) is None
+    delivered = []
+
+    async def send(recipient, count):
+        delivered.append((recipient, count))
+        return 101
+
+    async def reminders_at(when):
+        return await dispatch_due(
+            restarted, send, owner, when, interval, policy.timezone, 21, 10,
+        )
+
+    assert not await reminders_at(due + interval + timedelta(hours=12))
+    assert not delivered
+    later = due + 2 * interval
+    assert await reminders_at(later)
+    assert not await reminders_at(later)
+    assert delivered == [(owner, 1)]
     with pytest.raises(StaleRevisionError):
         await upgraded.mark_published(999, queued.id, now)
     records = await asyncio.gather(
-        upgraded.mark_published(owner, queued.id, now),
-        upgraded.mark_published(owner, queued.id, now + timedelta(seconds=1)),
+        upgraded.mark_published(owner, queued.id, later),
+        upgraded.mark_published(owner, queued.id, later + timedelta(seconds=1)),
     )
     record = records[0]
     assert records[1] == record == await upgraded.get_publication(owner, item.id)
     assert record.purchase_price == Decimal("480.09")
     assert record.asking_price == Decimal("1090.03")
     assert record.draft_version == queued.draft_version
+    assert not await reminders_at(later + interval)
+    with upgraded.transaction(write=False) as con:
+        row = con.execute(
+            "SELECT title, user_price, published_price_kopecks, status, sold_at FROM announcements "
+            "WHERE id = ?", (str(item.id),),
+        ).fetchone()
+        assert tuple(row) == ("Куртка", "1090.03", 109003, "published", None)
 
 
 async def test_item_revision_and_photo_write_are_atomic(tmp_path):
