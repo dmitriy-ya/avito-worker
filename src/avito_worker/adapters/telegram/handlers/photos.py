@@ -124,7 +124,7 @@ def configure_photo_router(
                 f"Открыть снова: {_resume_text(item.id)}",
                 reply_markup=_controls(result),
             )
-            return result
+            return None
         text = "Квадратные фото готовы. Яркость и контраст скорректированы."
         if settings.background_mode == "photoroom":
             intact = sum(

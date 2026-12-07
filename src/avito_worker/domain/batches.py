@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from avito_worker.domain.models import Contract
 
@@ -57,3 +57,18 @@ class PreliminaryDraft(Contract):
     description: str
     photo_ids: list[UUID]
     price: Decimal | None = Field(default=None, gt=0)
+
+
+class ListingCopy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=160)
+    main: str = Field(min_length=1, max_length=800)
+
+    @field_validator("title", "main")
+    @classmethod
+    def plain_text(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized or not normalized.isprintable():
+            raise ValueError("Expected printable copy")
+        return normalized

@@ -5,17 +5,26 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from importlib.resources import files
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from avito_worker.application.dependencies import changed_stages, downstream
+from avito_worker.application.queue import QueuePolicy
 from avito_worker.domain.batches import Batch, PreliminaryDraft
 from avito_worker.domain.conversation import Conversation as Conversation
 from avito_worker.domain.errors import StaleRevisionError
-from avito_worker.domain.models import Draft, Item, ItemStatus, Photo, StageName, StageRun
+from avito_worker.domain.models import (
+    Draft,
+    Item,
+    ItemStatus,
+    Photo,
+    QueueEntry,
+    StageName,
+    StageRun,
+)
 
 STAGE_LEASE = timedelta(minutes=10)
 
@@ -410,15 +419,100 @@ class Database:
                 ).fetchone()[0]
                 if draft.version != version + 1:
                     raise StaleRevisionError("Draft revision changed")
-                connection.execute(
-                    "INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (str(draft.item_id), draft.version, draft.item_revision, draft.title,
-                     draft.description, _kopecks(draft.price),
-                     json.dumps([str(i) for i in draft.photo_ids]),
-                     _utc(draft.approved_at) if draft.approved_at else None, draft.schema_version),
-                )
+                self._insert_draft(connection, draft)
 
         await asyncio.to_thread(save)
+
+    @staticmethod
+    def _insert_draft(connection: sqlite3.Connection, draft: Draft) -> None:
+        connection.execute(
+            "INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(draft.item_id), draft.version, draft.item_revision, draft.title,
+             draft.description, _kopecks(draft.price),
+             json.dumps([str(i) for i in draft.photo_ids]),
+             _utc(draft.approved_at) if draft.approved_at else None, draft.schema_version),
+        )
+
+    async def approve_listing(
+        self, owner_id: int, item_id: UUID, revision: int, now: datetime, policy: QueuePolicy,
+    ) -> QueueEntry:
+        def save() -> QueueEntry:
+            with self.transaction() as connection:
+                item = self._get(connection, item_id)
+                if item.owner_id != owner_id:
+                    raise KeyError(item_id)
+                key = str(item.id)
+                existing = connection.execute(
+                    "SELECT q.*, d.item_revision FROM queue_entries AS q "
+                    "JOIN drafts AS d ON d.item_id = q.item_id AND d.version = q.draft_version "
+                    "WHERE q.item_id = ? AND q.status IN ('scheduled', 'snoozed')",
+                    (key,),
+                ).fetchone()
+                if existing:
+                    entry = dict(existing)
+                    if entry.pop("item_revision") != revision:
+                        raise StaleRevisionError("A different revision is queued")
+                    return QueueEntry.model_validate(entry)
+                if item.revision != revision or item.status != ItemStatus.PRELIMINARY:
+                    raise StaleRevisionError("Listing changed")
+                row = connection.execute(
+                    "SELECT data FROM preliminary_drafts WHERE item_id = ? AND item_revision = ?",
+                    (key, revision),
+                ).fetchone()
+                if row is None:
+                    raise StaleRevisionError("Listing draft missing")
+                draft = PreliminaryDraft.model_validate_json(row["data"])
+                ready_photos = {photo.id for photo in item.photos if photo.processed_path}
+                if draft.price is None or not draft.photo_ids or not (
+                    set(draft.photo_ids) <= ready_photos
+                ):
+                    raise ValueError(
+                        "Откройте объявление и завершите подготовку цены и фотографий."
+                    )
+
+                day = now.astimezone(policy.timezone).date()
+                scheduled = policy.next_slot(now, [
+                    datetime.fromisoformat(row["scheduled_at"])
+                    for row in connection.execute(
+                        "SELECT q.scheduled_at FROM queue_entries AS q "
+                        "JOIN items AS i ON i.id = q.item_id "
+                        "WHERE i.owner_id = ? AND q.status != 'cancelled' "
+                        "AND q.scheduled_at >= ? AND q.scheduled_at < ?",
+                        (owner_id, _utc(datetime.combine(day, time.min, policy.timezone)),
+                         _utc(datetime.combine(
+                             day + timedelta(days=policy.days), time.min, policy.timezone,
+                         ))),
+                    )
+                ]).astimezone(UTC)
+                version = connection.execute(
+                    "SELECT COALESCE(MAX(version), 0) + 1 FROM drafts WHERE item_id = ?", (key,),
+                ).fetchone()[0]
+                self._insert_draft(connection, Draft(
+                    item_id=item_id, item_revision=revision, version=version, title=draft.title,
+                    description=draft.description, price=draft.price, photo_ids=draft.photo_ids,
+                    approved_at=now,
+                ))
+                entry = QueueEntry(
+                    id=uuid4(), item_id=item_id, draft_version=version, consent_at=now,
+                    scheduled_at=scheduled, status="scheduled",
+                )
+                connection.execute(
+                    "INSERT INTO queue_entries "
+                    "(id, item_id, draft_version, consent_at, scheduled_at, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(entry.id), key, version, _utc(now), _utc(scheduled), entry.status),
+                )
+                connection.execute(
+                    "INSERT INTO reminder_jobs (id, queue_id, due_at, kind, status) "
+                    "VALUES (?, ?, ?, 'publication', 'pending')",
+                    (str(uuid4()), str(entry.id), _utc(scheduled)),
+                )
+                self._write_item(connection, item.model_copy(update={
+                    "revision": revision + 1, "status": ItemStatus.QUEUED, "updated_at": now,
+                }), revision)
+                return entry
+
+        return await asyncio.to_thread(save)
 
     async def get_draft(self, item_id: UUID, version: int | None = None) -> Draft | None:
         def query() -> Draft | None:

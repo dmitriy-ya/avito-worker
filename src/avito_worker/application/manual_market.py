@@ -68,10 +68,17 @@ async def _price(inputs: StageInput) -> dict:
 
 class ManualMarket:
     def __init__(self, repository: ListingRepository, artifacts: ListingArtifacts) -> None:
+        self.repository = repository
         self.artifacts = artifacts
         self.pipeline = Pipeline(repository, artifacts, {
             StageName.PRICING: Stage("owner-comparables-median-v2", _price),
         })
+
+    async def current_price(self, item: Item) -> PriceProposal | None:
+        run = (await self.repository.current_runs(item.id)).get(StageName.PRICING)
+        if run and run.status == "succeeded" and run.output_path:
+            return PriceProposal.model_validate_json(await self.artifacts.read(run.output_path))
+        return None
 
     async def price(
         self, item: Item, offers: list[Comparable], costs: SaleCosts | None = None,

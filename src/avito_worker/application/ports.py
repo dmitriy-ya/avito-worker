@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
+from avito_worker.domain.batches import ListingCopy
 from avito_worker.domain.models import Comparable, Draft, Item, Photo, StageName, StageRun
 from avito_worker.domain.recognition import RecognitionResult
 
@@ -43,6 +44,14 @@ class MarketSearch(Protocol):
 
 class DescriptionWriter(Protocol):
     async def write(self, item: Item, examples: list[str]) -> str: ...
+
+
+class ListingEditor(Protocol):
+    version: str
+
+    async def rewrite(
+        self, copy: ListingCopy, feedback: str, facts: dict[str, str],
+    ) -> ListingCopy: ...
 
 
 class ArtifactStore(Protocol):

@@ -70,7 +70,8 @@ def register(
             statuses = {
                 ItemStatus.PROCESSING: "в обработке",
                 ItemStatus.NEEDS_INPUT: "нужны размер или состояние",
-                ItemStatus.PRELIMINARY: "текст готов",
+                ItemStatus.PRELIMINARY: "нужна цена или подтверждение",
+                ItemStatus.QUEUED: "в очереди",
             }
             lines = [f"Партия {batch.item_id}"]
             pending = []

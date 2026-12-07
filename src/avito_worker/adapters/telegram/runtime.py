@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack, ExitStack
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, Router
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -11,7 +12,7 @@ from aiogram.types import Message
 from aiohttp import ClientSession, ClientTimeout
 
 from avito_worker.adapters.ai.ollama_client import OllamaRecognizer
-from avito_worker.adapters.ai.openai_client import build_client
+from avito_worker.adapters.ai.openai_client import OpenAIRecognizer, build_client
 from avito_worker.adapters.ai.openrouter_client import build_openrouter
 from avito_worker.adapters.ai.vision_inputs import VisionImages
 from avito_worker.adapters.images.batch_sheet import render_batch_sheet
@@ -29,8 +30,9 @@ from avito_worker.adapters.telegram.connectivity import verify_connection
 from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos
 from avito_worker.application.batches import BatchGrouper, BatchService
 from avito_worker.application.intake import IncomingPhotoError, IntakeService
-from avito_worker.application.ports import MarketSearch, Recognizer
+from avito_worker.application.ports import ListingEditor, MarketSearch, Recognizer
 from avito_worker.application.preliminary import PreliminaryListings
+from avito_worker.application.queue import QueuePolicy
 from avito_worker.config import Settings
 from avito_worker.domain.batches import MAX_BATCH_PHOTOS, Batch
 from avito_worker.domain.models import Item
@@ -52,6 +54,7 @@ def build_dispatcher(
     on_finished: intake.FinishedHandler | None = None,
     vision: Vision | None = None,
     market_search: MarketSearch | None = None,
+    editor: ListingEditor | None = None,
 ) -> Dispatcher:
     def inspect_format(content: bytes) -> str:
         try:
@@ -72,10 +75,16 @@ def build_dispatcher(
         max_file_bytes=settings.max_photo_file_bytes,
     )
     batch_service = BatchService(db, store, vision)
+    if editor is None and isinstance(vision, OpenAIRecognizer):
+        editor = vision
     preliminary = PreliminaryListings(
         db, store, vision, recognition_version=vision.version if vision else "unconfigured",
+        editor=editor,
     )
-    listing_messages = listings.ListingMessages(preliminary)
+    listing_messages = listings.ListingMessages(preliminary, QueuePolicy(
+        timezone=ZoneInfo(settings.timezone), hours=tuple(settings.reminder_hours),
+        days=settings.planning_days, daily_limit=settings.daily_listing_limit,
+    ))
     photo_router, show_previews = photos.configure_photo_router(
         settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
     )

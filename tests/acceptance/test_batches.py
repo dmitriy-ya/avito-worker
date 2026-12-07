@@ -171,15 +171,23 @@ async def test_batch_of_thirty_reviews_and_creates_distinct_numbered_listings(te
         "Состояние — Б/у, следы носки на манжете",
         "Ключевые слова — куртка, верхняя одежда",
     ]
-    assert [len(album.media) for album in session.outbound[-3:-1]
-            if isinstance(album, SendMediaGroup)] == [10, 2]
-    assert all(entry.type == "document" for album in session.outbound[-3:-1]
-               for entry in album.media)
+    price_question = session.outbound[-1].text
+    assert price_question.startswith("Введите цену\n")
+    assert draft.price is None
     await dispatcher.feed_update(bot, message(
         43, 137, text="S", reply_to_message=quoted(text=question.text),
     ))
     assert await db.get(second.id) == result
     assert len(vision.recognition_calls) == 2
+    await dispatcher.feed_update(bot, message(
+        45, 139, text="2500", reply_to_message=quoted(text=price_question),
+    ))
+    albums = [request for request in session.outbound[-4:-2] if isinstance(request, SendMediaGroup)]
+    assert [len(album.media) for album in albums] == [10, 2]
+    assert all(entry.type == "document" for album in albums for entry in album.media)
+    assert [button.text for button in session.outbound[-1].reply_markup.inline_keyboard[0]] == [
+        "Подтвердить", "Редактировать",
+    ]
     await dispatcher.feed_update(bot, message(
         44, 138, text="Хорошее", reply_to_message=quoted(text=first_prompt.text),
     ))
@@ -241,9 +249,11 @@ async def test_single_item_asks_for_size_once_and_accepts_unknown(telegram):
         "2100 https://example.test/a\n2500 https://example.test/b\n"
         "2800 https://example.test/c\n18000 https://example.test/d",
     ))
-    assert "Оценка — 2500.00 ₽" in session.outbound[-1].text
-    assert "Минимум с учётом расходов и целевой прибыли — 3150.00 ₽" in session.outbound[-1].text
-    assert "Рыночный диапазон ниже вашего минимума" in session.outbound[-1].text
+    result = session.outbound[-2].text
+    assert "Оценка — 2500.00 ₽" in result
+    assert "Минимум с учётом расходов и целевой прибыли — 3150.00 ₽" in result
+    assert "Рыночный диапазон ниже вашего минимума" in result
+    assert session.outbound[-1].text.startswith("Введите цену (рекомендуемая - 2500.00 ₽)")
     await dispatcher.feed_update(bot, message(7, 105, text=f"/price {item_id} 2500"))
     priced = await db.get_preliminary_draft(await db.get(item_id))
     assert priced.price == 2500
@@ -284,10 +294,13 @@ async def test_single_listing_upload_omits_unrelated_photo_but_keeps_original(te
     await dispatcher.feed_update(bot, message(
         6, 104, text="Отличное", reply_to_message=quoted(text=session.outbound[-1].text),
     ))
+    await dispatcher.feed_update(bot, message(
+        7, 105, text="2300", reply_to_message=quoted(text=session.outbound[-1].text),
+    ))
     item = await db.get(item_id)
     draft = await db.get_preliminary_draft(item)
     assert draft.photo_ids == [item.photos[0].id]
     assert await store.read(item.photos[1].original_path) == session.files["unrelated"]
-    assert isinstance(session.outbound[-2], SendDocument)
+    assert isinstance(session.outbound[-3], SendDocument)
     assert session.uploaded[-1] == [await store.read(item.photos[0].processed_path)]
     await dispatcher.emit_shutdown()

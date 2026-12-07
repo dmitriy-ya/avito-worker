@@ -7,11 +7,12 @@ from typing import Protocol
 from uuid import UUID
 
 from avito_worker.application.pipeline import Pipeline, PipelineRepository, Stage, StageInput
-from avito_worker.application.ports import ArtifactStore, Recognizer
+from avito_worker.application.ports import ArtifactStore, ListingEditor, Recognizer
+from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.stages.recognition import recognize_item
-from avito_worker.domain.batches import Batch, PreliminaryDraft
+from avito_worker.domain.batches import Batch, ListingCopy, PreliminaryDraft
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
-from avito_worker.domain.models import Evidence, Fact, Item, ItemStatus, StageName
+from avito_worker.domain.models import Evidence, Fact, Item, ItemStatus, QueueEntry, StageName
 from avito_worker.domain.recognition import FactField, RecognitionError, RecognitionSnapshot
 
 
@@ -21,6 +22,9 @@ class ListingRepository(PipelineRepository, Protocol):
     async def save_preliminary_item(
         self, item: Item, draft: PreliminaryDraft | None, *, expected_revision: int,
     ) -> None: ...
+    async def approve_listing(
+        self, owner_id: int, item_id: UUID, revision: int, now: datetime, policy: QueuePolicy,
+    ) -> QueueEntry: ...
 
 
 class ListingArtifacts(ArtifactStore, Protocol):
@@ -40,11 +44,12 @@ def next_owner_field(facts: dict[str, Fact]) -> FactField | None:
 class PreliminaryListings:
     def __init__(
         self, repo: ListingRepository, artifacts: ListingArtifacts, recognizer: Recognizer | None,
-        *, recognition_version: str = "recognition-v1",
+        *, recognition_version: str = "recognition-v1", editor: ListingEditor | None = None,
     ) -> None:
         self.repo = repo
         self.artifacts = artifacts
         self.recognizer = recognizer
+        self.editor = editor
 
         async def execute(inputs: StageInput) -> dict:
             if recognizer is None:
@@ -55,6 +60,24 @@ class PreliminaryListings:
         self.pipeline = Pipeline(
             repo, artifacts, {StageName.RECOGNITION: Stage(recognition_version, execute)},
         )
+        if editor is not None:
+            async def rewrite(inputs: StageInput) -> dict:
+                facts = {
+                    field: fact.value for field, fact in inputs.item.facts.items()
+                    if field in {FactField.TYPE, FactField.BRAND, FactField.MATERIAL} and fact.value
+                }
+                result = await editor.rewrite(
+                    ListingCopy.model_validate(inputs.parameters["copy"]),
+                    inputs.parameters["feedback"], facts,
+                )
+                return result.model_dump(mode="json")
+
+            self.editor_pipeline = Pipeline(
+                repo, artifacts,
+                {StageName.DESCRIPTION: Stage(f"owner-edit-v1:{editor.version}", rewrite)},
+            )
+        else:
+            self.editor_pipeline = None
 
     async def find(self, owner_id: int, item_id: UUID) -> Item | None:
         try:
@@ -84,7 +107,13 @@ class PreliminaryListings:
         }
         return await self._save(item, facts, snapshot)
 
-    async def set_manual_price(self, item: Item, price: Decimal) -> Item:
+    async def set_manual_price(
+        self, item: Item, price: Decimal, *, revision: int | None = None,
+    ) -> Item:
+        if item.status != ItemStatus.PRELIMINARY or (
+            revision is not None and revision != item.revision
+        ):
+            raise StaleRevisionError("Listing price question changed")
         draft = await self.repo.get_preliminary_draft(item)
         if draft is None:
             raise ValueError("Сначала завершите описание вещи.")
@@ -97,6 +126,40 @@ class PreliminaryListings:
         })
         draft = draft.model_copy(update={"item_revision": updated.revision, "price": price})
         await self.repo.save_preliminary_item(updated, draft, expected_revision=item.revision)
+        return updated
+
+    async def revise(self, item: Item, revision: int, feedback: str) -> Item:
+        if self.editor_pipeline is None:
+            raise FeatureNotImplementedError(
+                "Для редактирования нужен режим OpenRouter или OpenAI."
+            )
+        if item.status != ItemStatus.PRELIMINARY or item.revision != revision:
+            raise StaleRevisionError("Listing changed")
+        feedback = " ".join(feedback.split())
+        if not feedback or len(feedback) > 1000 or not feedback.isprintable():
+            raise ValueError("Опишите правку текстом до 1000 символов.")
+        draft = await self.repo.get_preliminary_draft(item)
+        if draft is None or draft.price is None:
+            raise StaleRevisionError("The listing is not ready")
+        main, separator, remainder = draft.description.partition("\n\n")
+        copy = ListingCopy(title=draft.title, main=main)
+        run = await self.editor_pipeline.run_stage(
+            item.id, StageName.DESCRIPTION, expected_revision=revision,
+            parameters={"copy": copy.model_dump(mode="json"), "feedback": feedback},
+        )
+        if run.status != "succeeded" or not run.output_path:
+            raise RecognitionError("listing_edit_failed")
+        revised = ListingCopy.model_validate_json(await self.artifacts.read(run.output_path))
+        if revised == copy:
+            return item
+        updated = item.model_copy(update={
+            "revision": revision + 1, "updated_at": datetime.now(UTC),
+        })
+        draft = draft.model_copy(update={
+            "item_revision": updated.revision, "title": revised.title,
+            "description": revised.main + separator + remainder,
+        })
+        await self.repo.save_preliminary_item(updated, draft, expected_revision=revision)
         return updated
 
     async def answer(self, item: Item, revision: int, field: FactField, answer: str) -> Item:

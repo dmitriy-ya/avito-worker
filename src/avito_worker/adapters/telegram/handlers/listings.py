@@ -3,16 +3,25 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import ForceReply, LinkPreviewOptions, Message
+from aiogram.types import (
+    CallbackQuery,
+    ForceReply,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+)
 
 from avito_worker.application.manual_market import ManualMarket, parse_costs, parse_quotes
 from avito_worker.application.ports import MarketSearch
 from avito_worker.application.preliminary import PreliminaryListings, next_owner_field
+from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.stages.comparables import ComparableSearch
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
@@ -20,15 +29,52 @@ from avito_worker.domain.recognition import FactField, RecognitionError
 
 logger = logging.getLogger(__name__)
 _PROMPTS = {FactField.SIZE: "Введите размер", FactField.CONDITION: "Опишите состояние"}
+_PRICE_PROMPT = "Введите цену"
+_EDIT_PROMPT = "Опишите, что изменить"
+_ACTION_PREFIX = "list:"
 SendPhotos = Callable[[Message, Item, list[UUID]], Awaitable[Item | None]]
 
 
+def _prompt_context(prompt: Message, bot_id: int) -> tuple[UUID, int]:
+    if prompt.from_user is None or prompt.from_user.id != bot_id or not prompt.text:
+        raise ValueError("Invalid listing prompt")
+    lines = prompt.text.splitlines()
+    item_id = next((line.removeprefix("ID вещи: ") for line in lines
+                    if line.startswith("ID вещи: ")), "")
+    revision = next((line.removeprefix("Версия: ") for line in lines
+                     if line.startswith("Версия: ")), "")
+    return UUID(item_id), int(revision)
+
+
 class ListingMessages:
-    def __init__(self, service: PreliminaryListings) -> None:
+    def __init__(self, service: PreliminaryListings, policy: QueuePolicy) -> None:
         self.service = service
+        self.policy = policy
         self.tasks: dict[UUID, asyncio.Task] = {}
         self.slots = asyncio.Semaphore(3)
         self.send_photos: SendPhotos | None = None
+        self.market = ManualMarket(service.repo, service.artifacts)
+        self.search: ComparableSearch | None = None
+
+    async def ask_price(self, message: Message, item: Item, heading: str) -> None:
+        try:
+            proposal = await self.market.current_price(item)
+            if proposal is None and self.search is not None:
+                offers = await self.search.find(item)
+                proposal = await self.market.price(item, offers)
+        except StaleRevisionError:
+            await message.answer(f"Карточка изменилась. Откройте /listing {item.id}")
+            return
+        except (RuntimeError, ValueError, OSError):
+            proposal = None
+        prompt = _PRICE_PROMPT
+        if proposal and proposal.recommended is not None:
+            prompt = f"{prompt} (рекомендуемая - {proposal.recommended:f} ₽)"
+        await message.answer(
+            f"{prompt}\n{heading}ID вещи: {item.id}\nВерсия: {item.revision}\n"
+            "Ответьте на это сообщение ценой в рублях.",
+            reply_markup=ForceReply(input_field_placeholder=_PRICE_PROMPT),
+        )
 
     async def show(self, message: Message, item: Item, group: int | None = None) -> None:
         heading = f"Вещь {group}\n" if group is not None else ""
@@ -52,18 +98,29 @@ class ListingMessages:
         if draft is None:
             await message.answer("Для этой карточки пока нет предварительного текста.")
             return
-        title = "Черновик объявления" if draft.price is not None else "Предварительный текст"
-        price = (
-            f"Цена — {draft.price:f} ₽"
-            if draft.price is not None else f"Цена не задана. Указать: /price {item.id} 2500"
-        )
+        copy = f"{draft.title}\n\n{draft.description}\n\nФото: {len(draft.photo_ids)}"
+        if draft.price is None:
+            await message.answer(f"{heading}Предварительный текст\n\n{copy}")
+            await self.ask_price(message, item, heading)
+            return
+
+        shown = await self.send_photos(message, item, draft.photo_ids) if self.send_photos else item
+        if shown is None:
+            await message.answer(
+                f"Откройте /listing {item.id}, чтобы снова получить объявление."
+            )
+            return
+        ref = f"{shown.id.hex}:{shown.revision}"
         await message.answer(
-            f"{heading}{title}\n\n"
-            f"{draft.title}\n\n{draft.description}\n\n"
-            f"Фото: {len(draft.photo_ids)}\n{price}",
+            f"{heading}Черновик объявления\n\n{copy}\nЦена — {draft.price:f} ₽"
+            "\n\nПодтвердите, чтобы добавить в очередь напоминаний.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Подтвердить", callback_data=f"{_ACTION_PREFIX}a:{ref}"),
+                InlineKeyboardButton(
+                    text="Редактировать", callback_data=f"{_ACTION_PREFIX}e:{ref}",
+                ),
+            ]]),
         )
-        if self.send_photos is not None:
-            await self.send_photos(message, item, draft.photo_ids)
 
     def start(self, message: Message, item: Item, group: int | None = None) -> None:
         if item.id in self.tasks:
@@ -116,8 +173,9 @@ def register(
     router: Router, messages: ListingMessages, provider: MarketSearch | None = None,
 ) -> None:
     service = messages.service
-    market = ManualMarket(service.repo, service.artifacts)
+    market = messages.market
     search = ComparableSearch(service.repo, service.artifacts, provider) if provider else None
+    messages.search = search
     router.shutdown.register(messages.shutdown)
 
     @router.message(F.text, Command("listing"))
@@ -135,8 +193,73 @@ def register(
             messages.start(message, item)
         elif item.status in {ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}:
             await messages.show(message, item)
+        elif item.status == ItemStatus.QUEUED:
+            await message.answer("Объявление сохранено в очереди напоминаний.")
         else:
             await message.answer("Подготовка текста для этой карточки недоступна.")
+
+    @router.callback_query(F.data.startswith(_ACTION_PREFIX))
+    async def listing_action(callback: CallbackQuery) -> None:
+        if not isinstance(callback.message, Message):
+            await callback.answer("Откройте объявление заново.")
+            return
+        try:
+            action, key, revision_text = callback.data.removeprefix(_ACTION_PREFIX).split(":")
+            item_id, revision = UUID(key), int(revision_text)
+            if action not in {"a", "e"}:
+                raise ValueError
+        except ValueError:
+            await callback.answer("Откройте объявление заново.")
+            return
+        await callback.answer()
+        message = callback.message
+        try:
+            if action == "a":
+                entry = await service.repo.approve_listing(
+                    callback.from_user.id, item_id, revision, datetime.now(UTC), messages.policy,
+                )
+                slot = entry.scheduled_at.astimezone(messages.policy.timezone)
+                await message.answer(f"Объявление в очереди. Слот — {slot:%d.%m %H:%M}.")
+                return
+            item = await service.find(callback.from_user.id, item_id)
+            if item is None or item.status != ItemStatus.PRELIMINARY or item.revision != revision:
+                raise StaleRevisionError("Listing changed")
+            if service.editor is None:
+                await message.answer("Для редактирования нужен режим OpenRouter или OpenAI.")
+                return
+            await message.answer(
+                f"{_EDIT_PROMPT}\nID вещи: {item.id}\nВерсия: {item.revision}\n"
+                "Ответьте на это сообщение. Я переделаю заголовок и основной текст.",
+                reply_markup=ForceReply(input_field_placeholder=_EDIT_PROMPT),
+            )
+        except (StaleRevisionError, KeyError):
+            await message.answer(f"Объявление изменилось. Откройте /listing {item_id}")
+        except ValueError as error:
+            await message.answer(str(error))
+        except OSError:
+            await message.answer("Не удалось сохранить объявление. Повторите подтверждение.")
+
+    @router.message(F.text, F.reply_to_message.text.startswith(f"{_EDIT_PROMPT}\n"))
+    async def reply_to_edit(message: Message) -> None:
+        try:
+            item_id, revision = _prompt_context(message.reply_to_message, message.bot.id)
+        except ValueError:
+            return
+        item = await service.find(message.chat.id, item_id)
+        if item is None:
+            return
+        try:
+            changed = await service.revise(item, revision, message.text)
+        except StaleRevisionError:
+            await message.answer(f"Объявление изменилось. Откройте /listing {item.id}")
+        except ValueError as error:
+            await message.answer(str(error))
+        except FeatureNotImplementedError as error:
+            await message.answer(str(error))
+        except (RuntimeError, OSError):
+            await message.answer("Не удалось переделать текст. Повторите ответ с правкой.")
+        else:
+            await messages.show(message, changed)
 
     @router.message(F.text, Command("price"))
     async def manual_price(message: Message, command: CommandObject) -> None:
@@ -244,14 +367,9 @@ def register(
                     result.append("Рыночный диапазон ниже вашего минимума.")
                 elif proposal.recommended is not None and minimum > proposal.recommended:
                     result.append("Рекомендованная цена ниже вашего минимума.")
-            if proposal.recommended is None:
-                if automatic:
-                    result.append(
-                        f"В поисковых фрагментах найдено аналогов с ценой: {len(offers)}."
-                    )
-                result.append(f"Указать цену вручную: /price {item.id} <цена>")
-            else:
-                result.append(f"Принять цену: /price {item.id} {proposal.recommended:f}")
+            if proposal.recommended is None and automatic:
+                result.append(f"В поисковых фрагментах найдено аналогов с ценой: {len(offers)}.")
+            result.append(f"Указать цену вручную: /price {item.id} <цена>")
             if automatic and offers:
                 result.append("Цены из поисковой выдачи могут устареть. Проверьте объявления.")
                 included = set(proposal.evidence_urls)
@@ -260,25 +378,40 @@ def register(
             await message.answer(
                 "\n".join(result), link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
+            draft = await service.repo.get_preliminary_draft(item)
+            if draft is not None and draft.price is None:
+                await messages.ask_price(message, item, "")
+
+    @router.message(F.text, F.reply_to_message.text.startswith(_PRICE_PROMPT))
+    async def reply_to_price(message: Message) -> None:
+        try:
+            item_id, revision = _prompt_context(message.reply_to_message, message.bot.id)
+        except ValueError:
+            return
+        item = await service.find(message.chat.id, item_id)
+        if item is None:
+            return
+        try:
+            price = Decimal(message.text.strip().replace(",", "."))
+            updated = await service.set_manual_price(item, price, revision=revision)
+        except StaleRevisionError:
+            await message.answer(f"Вопрос о цене устарел. Откройте /listing {item.id}")
+        except (ValueError, InvalidOperation):
+            await message.answer("Ответьте на вопрос о цене положительной суммой в рублях.")
+        except OSError:
+            await message.answer("Не удалось сохранить цену. Повторите ответ на вопрос.")
+        else:
+            await messages.show(message, updated)
 
     @router.message(F.text, F.reply_to_message.text.startswith(
         tuple(f"{prompt}\n" for prompt in _PROMPTS.values()),
     ))
     async def reply_to_listing_question(message: Message) -> None:
         prompt = message.reply_to_message
-        if prompt.from_user is None or prompt.from_user.id != message.bot.id:
-            return
         try:
+            item_id, revision = _prompt_context(prompt, message.bot.id)
             field = next(field for field, text in _PROMPTS.items()
                          if prompt.text.splitlines()[0] == text)
-            item_id = UUID(next(
-                line.removeprefix("ID вещи: ") for line in prompt.text.splitlines()
-                if line.startswith("ID вещи: ")
-            ))
-            revision = int(next(
-                line.removeprefix("Версия: ") for line in prompt.text.splitlines()
-                if line.startswith("Версия: ")
-            ))
         except (ValueError, StopIteration):
             return
         item = await service.find(message.chat.id, item_id)

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import logging
 from collections.abc import Callable
 
@@ -17,7 +18,7 @@ from avito_worker.adapters.ai.vision_inputs import (
     VisionImages,
 )
 from avito_worker.adapters.images.pillow_processor import PillowImageProcessor
-from avito_worker.domain.batches import GroupingProposal
+from avito_worker.domain.batches import GroupingProposal, ListingCopy
 from avito_worker.domain.models import Photo
 from avito_worker.domain.recognition import RecognitionError, RecognitionResult
 
@@ -85,6 +86,17 @@ class OpenAIRecognizer:
             await self._images(photos, grouping=True), GROUPING_INSTRUCTIONS,
             GroupingProposal, "photo_groups",
             lambda result: result.validate_partition(len(photos)),
+        )
+
+    async def rewrite(self, copy: ListingCopy, feedback: str, facts: dict[str, str]) -> ListingCopy:
+        data = {"current": copy.model_dump(), "owner_feedback": feedback, "allowed_facts": facts}
+        return await self._request(
+            [{"type": "input_text", "text": json.dumps(data, ensure_ascii=False)}],
+            "Revise just the Russian listing title and short main paragraph using owner feedback. "
+            "Do not add claims based on the feedback or invent facts. Use only allowed facts and "
+            "already visible details in the current text. Omit size, condition, defects, price, "
+            "keywords, contact details, and selling terms; these are handled separately.",
+            ListingCopy, "listing_revision", lambda result: None,
         )
 
     async def _request[Result: BaseModel](
