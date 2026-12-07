@@ -235,6 +235,19 @@ async def test_single_item_asks_for_size_once_and_accepts_unknown(telegram):
     draft = await db.get_preliminary_draft(item)
     assert "Размер — неизвестен" in draft.description
     assert "Состояние — Хорошее" in draft.description
+    await dispatcher.feed_update(bot, message(
+        6, 104, text=f"/estimate {item_id}\n"
+        "расходы 2100 400 150 500\n"
+        "2100 https://example.test/a\n2500 https://example.test/b\n"
+        "2800 https://example.test/c\n18000 https://example.test/d",
+    ))
+    assert "Оценка — 2500.00 ₽" in session.outbound[-1].text
+    assert "Минимум с учётом расходов и целевой прибыли — 3150.00 ₽" in session.outbound[-1].text
+    assert "Рыночный диапазон ниже вашего минимума" in session.outbound[-1].text
+    await dispatcher.feed_update(bot, message(7, 105, text=f"/price {item_id} 2500"))
+    priced = await db.get_preliminary_draft(await db.get(item_id))
+    assert priced.price == 2500
+    assert priced.description == draft.description
     assert len(vision.recognition_calls) == 1
     assert vision.group_calls == 0
     await dispatcher.emit_shutdown()

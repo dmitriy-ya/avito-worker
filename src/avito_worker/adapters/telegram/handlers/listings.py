@@ -3,12 +3,14 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import ForceReply, Message
 
+from avito_worker.application.manual_market import ManualMarket, parse_costs, parse_quotes
 from avito_worker.application.preliminary import PreliminaryListings, next_owner_field
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
@@ -48,10 +50,15 @@ class ListingMessages:
         if draft is None:
             await message.answer("Для этой карточки пока нет предварительного текста.")
             return
+        title = "Черновик объявления" if draft.price is not None else "Предварительный текст"
+        price = (
+            f"Цена — {draft.price:f} ₽"
+            if draft.price is not None else f"Цена не задана. Указать: /price {item.id} 2500"
+        )
         await message.answer(
-            f"{heading}Предварительный текст\n\n"
+            f"{heading}{title}\n\n"
             f"{draft.title}\n\n{draft.description}\n\n"
-            f"Фото: {len(draft.photo_ids)}",
+            f"Фото: {len(draft.photo_ids)}\n{price}",
         )
         if self.send_photos is not None:
             await self.send_photos(message, item, draft.photo_ids)
@@ -105,6 +112,7 @@ class ListingMessages:
 
 def register(router: Router, messages: ListingMessages) -> None:
     service = messages.service
+    market = ManualMarket(service.repo, service.artifacts)
     router.shutdown.register(messages.shutdown)
 
     @router.message(F.text, Command("listing"))
@@ -124,6 +132,74 @@ def register(router: Router, messages: ListingMessages) -> None:
             await messages.show(message, item)
         else:
             await message.answer("Подготовка текста для этой карточки недоступна.")
+
+    @router.message(F.text, Command("price"))
+    async def manual_price(message: Message, command: CommandObject) -> None:
+        try:
+            key, raw = (command.args or "").split()
+            item_id, price = UUID(key), Decimal(raw.replace(",", "."))
+        except (ValueError, InvalidOperation):
+            await message.answer("Укажите цену в рублях: /price <ID вещи> 2500")
+            return
+        item = await service.find(message.chat.id, item_id)
+        if item is None:
+            await message.answer("Вещь не найдена.")
+            return
+        try:
+            changed = await service.set_manual_price(item, price)
+        except StaleRevisionError:
+            await message.answer(f"Карточка изменилась. Откройте /listing {item.id}")
+        except ValueError as error:
+            await message.answer(str(error))
+        else:
+            await messages.show(message, changed)
+
+    @router.message(F.text, Command("estimate"))
+    async def estimate(message: Message, command: CommandObject) -> None:
+        lines = (command.args or "").splitlines()
+        try:
+            item_id = UUID(lines[0].strip())
+        except (ValueError, IndexError):
+            await message.answer(
+                "Формат: /estimate <ID вещи>\nДалее по одному аналогу: цена HTTPS-ссылка.",
+            )
+            return
+        item = await service.find(message.chat.id, item_id)
+        if item is None:
+            await message.answer("Вещь не найдена.")
+            return
+        try:
+            quote_lines = [line.strip() for line in lines[1:] if line.strip()]
+            costs = None
+            if quote_lines and quote_lines[0].split()[0].casefold() == "расходы":
+                costs = parse_costs(quote_lines.pop(0))
+            offers = parse_quotes(quote_lines)
+            proposal = await market.price(item, offers, costs)
+        except StaleRevisionError:
+            await message.answer(f"Карточка изменилась. Откройте /listing {item.id}")
+        except ValueError as error:
+            await message.answer(str(error))
+        except (RuntimeError, OSError):
+            await message.answer("Не удалось сохранить оценку. Повторите /estimate.")
+        else:
+            result = [proposal.rationale]
+            if proposal.recommended is not None:
+                result[:0] = [
+                    f"Оценка — {proposal.recommended:f} ₽",
+                    f"Диапазон — {proposal.lower:f}–{proposal.upper:f} ₽",
+                ]
+            minimum = proposal.minimum_acceptable
+            if minimum is not None:
+                result.append(f"Минимум с учётом расходов и целевой прибыли — {minimum:f} ₽")
+                if proposal.upper is not None and minimum > proposal.upper:
+                    result.append("Рыночный диапазон ниже вашего минимума.")
+                elif proposal.recommended is not None and minimum > proposal.recommended:
+                    result.append("Рекомендованная цена ниже вашего минимума.")
+            if proposal.recommended is None:
+                result.append(f"Указать цену вручную: /price {item.id} <цена>")
+            else:
+                result.append(f"Принять цену: /price {item.id} {proposal.recommended:f}")
+            await message.answer("\n".join(result))
 
     @router.message(F.text, F.reply_to_message.text.startswith(
         tuple(f"{prompt}\n" for prompt in _PROMPTS.values()),

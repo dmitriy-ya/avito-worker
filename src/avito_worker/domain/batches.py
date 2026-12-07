@@ -1,5 +1,6 @@
 """Versioned photo layouts and preliminary listing text."""
 
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -55,3 +56,4 @@ class PreliminaryDraft(Contract):
     title: str
     description: str
     photo_ids: list[UUID]
+    price: Decimal | None = Field(default=None, gt=0)

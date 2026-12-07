@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class Contract(BaseModel):
@@ -86,6 +86,21 @@ class Comparable(Contract):
     price_kind: Literal["asking", "sold"] = "asking"
 
 
+class SaleCosts(Contract):
+    purchase: Decimal | None = Field(default=None, ge=0, le=100_000_000, decimal_places=2)
+    preparation: Decimal = Field(ge=0, le=100_000_000, decimal_places=2)
+    other: Decimal = Field(ge=0, le=100_000_000, decimal_places=2)
+    target_profit: Decimal = Field(ge=0, le=100_000_000, decimal_places=2)
+
+    @property
+    def minimum(self) -> Decimal | None:
+        if self.purchase is None:
+            return None
+        return (self.purchase + self.preparation + self.other + self.target_profit).quantize(
+            Decimal("0.01"),
+        )
+
+
 class PriceProposal(Contract):
     recommended: Decimal | None = Field(default=None, gt=0)
     lower: Decimal | None = Field(default=None, gt=0)
@@ -94,7 +109,16 @@ class PriceProposal(Contract):
     evidence_urls: list[str] = Field(default_factory=list)
     rationale: str
     needs_review: bool = True
-    # Cross-field range and currency validation is planned in step 6.
+    @model_validator(mode="after")
+    def validate_range(self) -> "PriceProposal":
+        if self.recommended is None:
+            if self.lower is not None or self.upper is not None:
+                raise ValueError("A market range requires a recommended price")
+        elif self.lower is None or self.upper is None or not (
+            self.lower <= self.recommended <= self.upper
+        ):
+            raise ValueError("The recommended price must be inside the market range")
+        return self
 
 
 class Draft(Contract):

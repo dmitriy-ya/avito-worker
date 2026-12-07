@@ -1,6 +1,7 @@
 """Assemble listing text from generated copy and details provided by the owner."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
@@ -82,6 +83,21 @@ class PreliminaryListings:
             field: fact for field, fact in item.facts.items() if fact.confirmed_by_user
         }
         return await self._save(item, facts, snapshot)
+
+    async def set_manual_price(self, item: Item, price: Decimal) -> Item:
+        draft = await self.repo.get_preliminary_draft(item)
+        if draft is None:
+            raise ValueError("Сначала завершите описание вещи.")
+        if not price.is_finite() or not 0 < price <= 100_000_000 or price.as_tuple().exponent < -2:
+            raise ValueError("Укажите положительную цену в рублях, до двух знаков после запятой.")
+        if draft.price == price:
+            return item
+        updated = item.model_copy(update={
+            "revision": item.revision + 1, "updated_at": datetime.now(UTC),
+        })
+        draft = draft.model_copy(update={"item_revision": updated.revision, "price": price})
+        await self.repo.save_preliminary_item(updated, draft, expected_revision=item.revision)
+        return updated
 
     async def answer(self, item: Item, revision: int, field: FactField, answer: str) -> Item:
         if (
