@@ -154,6 +154,32 @@ def register(router: Router, messages: ListingMessages) -> None:
         else:
             await messages.show(message, changed)
 
+    @router.message(F.text, Command("correct"))
+    async def correct_fact(message: Message, command: CommandObject) -> None:
+        try:
+            key, raw_field, value = (command.args or "").split(maxsplit=2)
+            item_id, field = UUID(key), FactField(raw_field.casefold())
+        except ValueError:
+            await message.answer(
+                "Укажите ID, поле size или condition и новый ответ.\n"
+                "Например: /correct <ID вещи> size M",
+            )
+            return
+        item = await service.find(message.chat.id, item_id)
+        if item is None:
+            await message.answer("Вещь не найдена.")
+            return
+        try:
+            changed = await service.correct(item, field, value)
+        except StaleRevisionError:
+            await message.answer(f"Карточка изменилась. Откройте /listing {item.id}")
+        except ValueError as error:
+            await message.answer(str(error))
+        except OSError:
+            await message.answer("Не удалось сохранить исправление. Повторите /correct.")
+        else:
+            await messages.show(message, changed)
+
     @router.message(F.text, Command("estimate"))
     async def estimate(message: Message, command: CommandObject) -> None:
         lines = (command.args or "").splitlines()

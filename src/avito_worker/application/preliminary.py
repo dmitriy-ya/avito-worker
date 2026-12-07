@@ -105,17 +105,28 @@ class PreliminaryListings:
             or next_owner_field(item.facts) != field
         ):
             raise StaleRevisionError("Listing question changed")
+        return await self._set_owner_fact(item, field, answer)
+
+    async def correct(self, item: Item, field: FactField, answer: str) -> Item:
+        if item.status not in {ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}:
+            raise ValueError("Исправление доступно после распознавания вещи.")
+        if field not in {FactField.SIZE, FactField.CONDITION}:
+            raise ValueError("Можно исправить размер или состояние.")
+        return await self._set_owner_fact(item, field, answer)
+
+    async def _set_owner_fact(self, item: Item, field: FactField, answer: str) -> Item:
         value = answer.strip()
         limit = 40 if field == FactField.SIZE else 160
         if not value or len(value) > limit or not value.isprintable():
             raise ValueError(f"Ответьте одной строкой до {limit} символов или напишите «не знаю».")
-        facts = item.facts | {
-            field: Fact(
-                value=None if value.casefold() == "не знаю" else value,
-                confirmed_by_user=True,
-                evidence=[Evidence(source="user", reference=field)],
-            ),
-        }
+        fact = Fact(
+            value=None if value.casefold() == "не знаю" else value,
+            confirmed_by_user=True,
+            evidence=[Evidence(source="user", reference=field)],
+        )
+        if item.facts.get(field) == fact:
+            return item
+        facts = item.facts | {field: fact}
         snapshot = None
         if next_owner_field(facts) is None:
             run = (await self.repo.current_runs(item.id)).get(StageName.RECOGNITION)

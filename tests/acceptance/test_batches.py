@@ -248,6 +248,18 @@ async def test_single_item_asks_for_size_once_and_accepts_unknown(telegram):
     priced = await db.get_preliminary_draft(await db.get(item_id))
     assert priced.price == 2500
     assert priced.description == draft.description
+    fix = f"/correct {item_id} size S"
+    await dispatcher.feed_update(bot, message(8, 106, text=fix, user=999))
+    assert (await db.get_preliminary_draft(await db.get(item_id))) == priced
+    await dispatcher.feed_update(bot, message(9, 107, text=fix))
+    corrected = await db.get(item_id)
+    edited = await db.get_preliminary_draft(corrected)
+    assert corrected.facts["size"].confirmed_by_user
+    assert "Размер — S" in edited.description
+    assert "Состояние — Хорошее" in edited.description
+    assert edited.price is None
+    await dispatcher.feed_update(bot, message(10, 108, text=fix))
+    assert await db.get(item_id) == corrected
     assert len(vision.recognition_calls) == 1
     assert vision.group_calls == 0
     await dispatcher.emit_shutdown()
