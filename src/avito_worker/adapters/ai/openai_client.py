@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 from collections.abc import Callable
+from hashlib import sha256
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ValidationError
@@ -18,11 +19,16 @@ from avito_worker.adapters.ai.vision_inputs import (
     VisionImages,
 )
 from avito_worker.adapters.images.pillow_processor import PillowImageProcessor
+from avito_worker.application.api_usage import UsageMeter
 from avito_worker.domain.batches import GroupingProposal, ListingCopy
 from avito_worker.domain.models import Photo
 from avito_worker.domain.recognition import RecognitionError, RecognitionResult
 
 LOGGER = logging.getLogger(__name__)
+
+
+def prompt_fingerprint(instructions: str) -> str:
+    return sha256(instructions.encode()).hexdigest()[:16]
 
 
 def _image_mime(content: bytes) -> str:
@@ -41,6 +47,7 @@ class OpenAIRecognizer:
         timeout_seconds: float = 30, attempts: int = 2,
         max_photos: int = 12, max_input_bytes: int = 24 * 1024 * 1024,
         processor: PillowImageProcessor | None = None, sanitize_inputs: bool = False,
+        meter: UsageMeter | None = None,
     ) -> None:
         if not model.strip():
             raise ValueError("An explicit recognition model is required")
@@ -48,6 +55,7 @@ class OpenAIRecognizer:
             raise ValueError("Invalid recognition retry limits")
         self.client = client
         self.model = model
+        self.meter = meter or UsageMeter()
         self.timeout_seconds = timeout_seconds
         self.attempts = attempts
         self.images = VisionImages(
@@ -105,29 +113,37 @@ class OpenAIRecognizer:
     ) -> Result:
         for attempt in range(self.attempts):
             try:
-                async with asyncio.timeout(self.timeout_seconds):
-                    response = await self.client.responses.create(
-                        model=self.model,
-                        instructions=instructions,
-                        input=[{"role": "user", "content": images}],
-                        text={"format": {
-                            "type": "json_schema", "name": name,
-                            "schema": result_type.model_json_schema(), "strict": True,
-                        }},
-                        max_output_tokens=2200,
-                        store=False,
-                    )
-                usage = response.usage
-                if usage:
-                    LOGGER.info(
-                        "Recognition token usage input=%d output=%d",
-                        usage.input_tokens, usage.output_tokens,
-                    )
-                if response.status != "completed" or len(response.output_text) > 24_000:
-                    raise RecognitionError("incomplete_model_response")
-                result = result_type.model_validate_json(response.output_text)
-                validate(result)
-                return result
+                async with self.meter.request(
+                    "openai", name, model=self.model,
+                    prompt_version=prompt_fingerprint(instructions),
+                ) as event:
+                    async with asyncio.timeout(self.timeout_seconds):
+                        response = await self.client.responses.create(
+                            model=self.model,
+                            instructions=instructions,
+                            input=[{"role": "user", "content": images}],
+                            text={"format": {
+                                "type": "json_schema", "name": name,
+                                "schema": result_type.model_json_schema(), "strict": True,
+                            }},
+                            max_output_tokens=2200,
+                            store=False,
+                        )
+                    event.provider_request_id = response.id
+                    event.model = response.model or self.model
+                    usage = response.usage
+                    if usage:
+                        event.input_tokens = usage.input_tokens
+                        event.output_tokens = usage.output_tokens
+                        LOGGER.info(
+                            "Recognition token usage input=%d output=%d",
+                            usage.input_tokens, usage.output_tokens,
+                        )
+                    if response.status != "completed" or len(response.output_text) > 24_000:
+                        raise RecognitionError("incomplete_model_response")
+                    result = result_type.model_validate_json(response.output_text)
+                    validate(result)
+                    return result
             except APIStatusError as error:
                 if error.status_code >= 500 or error.status_code in {408, 429}:
                     code = "provider_unavailable"
@@ -155,6 +171,7 @@ def build_client(
     *, api_key: str, model: str, originals: OriginalReader,
     timeout_seconds: float = 30, attempts: int = 2,
     max_photos: int = 12, processor: PillowImageProcessor | None = None,
+    meter: UsageMeter | None = None,
 ) -> OpenAIRecognizer:
     if not api_key.strip():
         raise ValueError("An explicit recognition API key is required")
@@ -162,5 +179,5 @@ def build_client(
     return OpenAIRecognizer(
         AsyncOpenAI(api_key=api_key, timeout=timeout_seconds, max_retries=0),
         model=model, originals=originals, timeout_seconds=timeout_seconds, attempts=attempts,
-        max_photos=max_photos, processor=processor,
+        max_photos=max_photos, processor=processor, meter=meter,
     )

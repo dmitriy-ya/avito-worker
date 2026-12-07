@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID, uuid5
 
+from avito_worker.application.api_usage import usage_item
 from avito_worker.application.intake import OriginalStore
 from avito_worker.application.ports import ItemRepository
 from avito_worker.domain.batches import Batch, GroupingProposal
@@ -57,7 +58,8 @@ class BatchService:
             raise StaleRevisionError("Batch collection is not finished")
         if self.grouper is None:
             raise FeatureNotImplementedError("Batch grouping requires live vision")
-        proposal = await self.grouper.group(source.photos)
+        with usage_item(source.id):
+            proposal = await self.grouper.group(source.photos)
         try:
             proposal.validate_partition(len(source.photos))
         except ValueError:

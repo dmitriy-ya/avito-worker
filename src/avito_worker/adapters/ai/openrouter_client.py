@@ -1,35 +1,34 @@
 """OpenRouter vision over the OpenAI-compatible Chat Completions endpoint."""
 
 import asyncio
-import logging
 from collections.abc import Callable
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
-from avito_worker.adapters.ai.openai_client import OpenAIRecognizer
+from avito_worker.adapters.ai.openai_client import OpenAIRecognizer, prompt_fingerprint
 from avito_worker.adapters.ai.vision_inputs import (
     GROUPING_INSTRUCTIONS,
     INSTRUCTIONS,
     OriginalReader,
 )
 from avito_worker.adapters.images.pillow_processor import PillowImageProcessor
+from avito_worker.application.api_usage import UsageMeter
 from avito_worker.domain.batches import GroupingProposal, GroupingWithExclusions
 from avito_worker.domain.models import Photo
 from avito_worker.domain.recognition import ListingRecognition, RecognitionError
 
 BASE_URL = "https://openrouter.ai/api/v1"
-logger = logging.getLogger(__name__)
 
 
 class OpenRouterVision(OpenAIRecognizer):
     def __init__(
         self, client: AsyncOpenAI, *, model: str, originals: OriginalReader, max_photos: int,
-        processor: PillowImageProcessor,
+        processor: PillowImageProcessor, meter: UsageMeter | None = None,
     ) -> None:
         super().__init__(
             client, model=model, originals=originals, max_photos=max_photos, attempts=1,
-            processor=processor, timeout_seconds=60, sanitize_inputs=True,
+            processor=processor, timeout_seconds=60, sanitize_inputs=True, meter=meter,
         )
         self.version = f"openrouter:listing-analysis-v1:{model}"
         self.grouping_version = f"openrouter:grouping-v1:{model}"
@@ -73,32 +72,39 @@ class OpenRouterVision(OpenAIRecognizer):
             for entry in images
         ]
         try:
-            async with asyncio.timeout(self.timeout_seconds):
-                response = await self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": instructions},
-                        {"role": "user", "content": content},
-                    ],
-                    response_format={"type": "json_schema", "json_schema": {
-                        "name": name, "strict": True, "schema": result_type.model_json_schema(),
-                    }},
-                    max_tokens=2200,
-                    extra_body={"provider": {
-                        "require_parameters": True, "allow_fallbacks": False,
-                    }},
-                )
-            if response.usage:
-                logger.info("OpenRouter usage input=%d output=%d",
-                            response.usage.prompt_tokens, response.usage.completion_tokens)
-            if not response.choices or response.choices[0].finish_reason != "stop":
-                raise RecognitionError("incomplete_model_response")
-            output = response.choices[0].message.content
-            if not isinstance(output, str) or len(output) > 24_000:
-                raise RecognitionError("invalid_model_response")
-            result = result_type.model_validate_json(output)
-            validate(result)
-            return result
+            async with self.meter.request(
+                "openrouter", name, model=self.model,
+                prompt_version=prompt_fingerprint(instructions),
+            ) as event:
+                async with asyncio.timeout(self.timeout_seconds):
+                    response = await self.client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "system", "content": instructions},
+                            {"role": "user", "content": content},
+                        ],
+                        response_format={"type": "json_schema", "json_schema": {
+                            "name": name, "strict": True, "schema": result_type.model_json_schema(),
+                        }},
+                        max_tokens=2200,
+                        extra_body={"provider": {
+                            "require_parameters": True, "allow_fallbacks": False,
+                        }},
+                    )
+                event.provider_request_id = response.id
+                event.model = response.model or self.model
+                if response.usage:
+                    event.input_tokens = response.usage.prompt_tokens
+                    event.output_tokens = response.usage.completion_tokens
+                    event.set_cost(getattr(response.usage, "cost", None), "USD", "actual")
+                if not response.choices or response.choices[0].finish_reason != "stop":
+                    raise RecognitionError("incomplete_model_response")
+                output = response.choices[0].message.content
+                if not isinstance(output, str) or len(output) > 24_000:
+                    raise RecognitionError("invalid_model_response")
+                result = result_type.model_validate_json(output)
+                validate(result)
+                return result
         except APIStatusError as error:
             codes = {401: "invalid_credentials", 402: "insufficient_credits", 429: "rate_limited"}
             code = codes.get(error.status_code, "provider_rejected_request")
@@ -113,9 +119,9 @@ class OpenRouterVision(OpenAIRecognizer):
 
 def build_openrouter(
     *, api_key: str, model: str, originals: OriginalReader, max_photos: int,
-    processor: PillowImageProcessor,
+    processor: PillowImageProcessor, meter: UsageMeter | None = None,
 ) -> OpenRouterVision:
     return OpenRouterVision(
         AsyncOpenAI(api_key=api_key, base_url=BASE_URL, timeout=60, max_retries=0),
-        model=model, originals=originals, max_photos=max_photos, processor=processor,
+        model=model, originals=originals, max_photos=max_photos, processor=processor, meter=meter,
     )

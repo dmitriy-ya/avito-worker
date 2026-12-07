@@ -1,6 +1,7 @@
 """Configuration contract. Parsed explicitly at runtime, never during import."""
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -31,8 +32,10 @@ class Settings(BaseSettings):
     ollama_model: str = Field(default="gemma4:latest", min_length=1, pattern=r"^\S+$")
     background_mode: Literal["local", "photoroom"] = "local"
     photoroom_api_key: SecretStr | None = None
+    photoroom_cost_usd: Decimal | None = Field(default=None, ge=0)
     yandex_search_api_key: SecretStr | None = None
     yandex_search_folder_id: str | None = None
+    yandex_search_cost_rub: Decimal | None = Field(default=None, ge=0)
     max_photo_files: int = Field(default=20, ge=1, le=50)
     max_photo_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
     max_photo_pixels: int = Field(default=25_000_000, ge=1, le=50_000_000)
@@ -48,7 +51,7 @@ class Settings(BaseSettings):
     @field_validator(
         "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model",
         "openrouter_api_key", "photoroom_api_key", "yandex_search_api_key",
-        "yandex_search_folder_id", mode="before",
+        "yandex_search_folder_id", "photoroom_cost_usd", "yandex_search_cost_rub", mode="before",
     )
     @classmethod
     def blank_to_none(cls, value: object) -> object:

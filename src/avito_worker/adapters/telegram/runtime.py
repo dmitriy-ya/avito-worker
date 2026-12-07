@@ -29,6 +29,7 @@ from avito_worker.adapters.storage.sqlite import Database, open_database
 from avito_worker.adapters.telegram.access import build_owner_guard
 from avito_worker.adapters.telegram.connectivity import verify_connection
 from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos, queue
+from avito_worker.application.api_usage import UsageMeter
 from avito_worker.application.batches import BatchGrouper, BatchService
 from avito_worker.application.intake import IncomingPhotoError, IntakeService
 from avito_worker.application.ports import ListingEditor, MarketSearch, Recognizer
@@ -114,7 +115,10 @@ def build_dispatcher(
         on_batch_finished=on_batch_finished,
         quiet_single_finish=vision is not None and on_finished is None,
     )
-    listings.register(router, listing_messages, market_search or build_search_provider(settings))
+    listings.register(
+        router, listing_messages,
+        market_search or build_search_provider(settings, UsageMeter(db.record_api_usage)),
+    )
     queue.register(router, db, store, listing_messages.policy.timezone)
     dispatcher.include_router(router)
     dispatcher.include_router(photo_router)
@@ -136,7 +140,9 @@ async def run(settings: Settings) -> None:
             max_pixels=settings.max_photo_pixels,
         )
         async with AsyncExitStack() as async_stack:
-            vision = await build_vision(settings, store, async_stack)
+            vision = await build_vision(
+                settings, store, async_stack, UsageMeter(database.record_api_usage),
+            )
             dispatcher = build_dispatcher(settings, database, store, processor, vision=vision)
             bot = await async_stack.enter_async_context(Bot(
                 settings.telegram_bot_token.get_secret_value(),
@@ -157,6 +163,7 @@ async def run(settings: Settings) -> None:
 
 async def build_vision(
     settings: Settings, store: FileArtifactStore, stack: AsyncExitStack,
+    meter: UsageMeter | None = None,
 ) -> Vision | None:
     settings.validate_ai_provider()
     if settings.ai_mode == "stub":
@@ -178,11 +185,13 @@ async def build_vision(
         vision = build_openrouter(
             api_key=settings.openrouter_api_key.get_secret_value(), model=settings.openrouter_model,
             originals=store, max_photos=max_photos, processor=processor,
+            meter=meter,
         )
     else:
         vision = build_client(
             api_key=settings.openai_api_key.get_secret_value(), model=settings.openai_model,
             originals=store, max_photos=max_photos, processor=processor, attempts=1,
+            meter=meter,
         )
     stack.push_async_callback(vision.close)
     return vision

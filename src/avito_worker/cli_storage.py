@@ -11,6 +11,7 @@ from avito_worker.adapters.images.pillow_processor import build_image_processor
 from avito_worker.adapters.images.service import PhotoStageService
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import open_database
+from avito_worker.application.api_usage import UsageMeter
 from avito_worker.application.pipeline import Pipeline, Stage, StageInput
 from avito_worker.config import Settings
 from avito_worker.domain.errors import StaleRevisionError
@@ -77,7 +78,8 @@ def run_storage(args: argparse.Namespace, settings: Settings) -> int:
             )
             try:
                 photos = PhotoStageService(
-                    database, store, processor, segmenter=build_segmentation(settings),
+                    database, store, processor,
+                    segmenter=build_segmentation(settings, UsageMeter(database.record_api_usage)),
                 )
                 prepared = await photos.apply(
                     item, force=args.force,

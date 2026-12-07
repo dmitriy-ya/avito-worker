@@ -11,6 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from avito_worker.application.api_usage import ApiUsage
 from avito_worker.application.dependencies import changed_stages, downstream
 from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.reminders import ReminderClaim
@@ -634,6 +635,20 @@ class Database:
                         "INSERT INTO price_estimates VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                         (str(run.id), str(run.item_id), _kopecks(recommendation)),
                     )
+
+        await asyncio.to_thread(save)
+
+    async def record_api_usage(self, event: ApiUsage) -> None:
+        def save() -> None:
+            with self.transaction() as con:
+                con.execute(
+                    "INSERT INTO api_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (str(event.id), str(event.item_id) if event.item_id else None,
+                     event.service, event.operation, event.provider_request_id, event.model,
+                     event.prompt_version, event.input_tokens, event.output_tokens,
+                     str(event.cost) if event.cost is not None else None, event.currency,
+                     event.cost_kind, event.duration_ms, event.status, _utc(event.started_at)),
+                )
 
         await asyncio.to_thread(save)
 

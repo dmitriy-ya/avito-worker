@@ -2,6 +2,8 @@
 
 import json
 from base64 import b64decode
+from datetime import UTC, datetime
+from decimal import Decimal
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
@@ -14,9 +16,11 @@ from PIL import Image
 from avito_worker.adapters.ai.openrouter_client import BASE_URL, OpenRouterVision
 from avito_worker.adapters.images.pillow_processor import build_image_processor
 from avito_worker.adapters.storage.files import FileArtifactStore
+from avito_worker.adapters.storage.sqlite import open_database
+from avito_worker.application.api_usage import UsageMeter, usage_item
 from avito_worker.config import Settings
 from avito_worker.diagnostics import check_openrouter
-from avito_worker.domain.models import Photo
+from avito_worker.domain.models import Item, Photo
 from avito_worker.domain.recognition import RecognitionError
 
 
@@ -30,6 +34,10 @@ async def test_openrouter_request_shapes_exclusions_copy_and_no_paid_retry(tmp_p
     path = await store.write_original(uuid4(), "synthetic.jpg", source.getvalue())
     photos = [Photo(id=uuid4(), original_path=str(path), sha256=str(n)) for n in range(2)]
     requests = []
+    now = datetime.now(UTC)
+    item = Item(id=uuid4(), owner_id=1, created_at=now, updated_at=now)
+    database = open_database(tmp_path / "ledger.sqlite3")
+    await database.create(item)
 
     def respond(request):
         assert request.url == BASE_URL + "/chat/completions"
@@ -46,6 +54,8 @@ async def test_openrouter_request_shapes_exclusions_copy_and_no_paid_retry(tmp_p
             }
         return httpx.Response(200, json={
             "id": "test", "model": body["model"], "object": "chat.completion", "created": 0,
+            "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30,
+                      "cost": 0.0000033},
             "choices": [{"index": 0, "finish_reason": "stop",
                          "message": {"role": "assistant", "content": json.dumps(result)}}],
         })
@@ -56,18 +66,28 @@ async def test_openrouter_request_shapes_exclusions_copy_and_no_paid_retry(tmp_p
     ) as client:
         vision = OpenRouterVision(
             client, model="google/gemini-3.1-flash-lite", originals=store, max_photos=30,
-            processor=build_image_processor(),
+            processor=build_image_processor(), meter=UsageMeter(database.record_api_usage),
         )
-        proposal = await vision.group(photos)
-        assert proposal.excluded_numbers == [2]
-        listing = await vision.recognize(photos)
-        assert listing.main == "Текст описания."
-        assert listing.keywords == ["куртка"]
-        assert listing.excluded_photo_ids == [str(photos[1].id)]
-        with pytest.raises(RecognitionError, match="insufficient_credits"):
-            await vision.recognize(photos)
+        with usage_item(item.id):
+            proposal = await vision.group(photos)
+            assert proposal.excluded_numbers == [2]
+            listing = await vision.recognize(photos)
+            assert listing.main == "Текст описания."
+            assert listing.keywords == ["куртка"]
+            assert listing.excluded_photo_ids == [str(photos[1].id)]
+            with pytest.raises(RecognitionError, match="insufficient_credits"):
+                await vision.recognize(photos)
 
     assert len(requests) == 3
+    with database.transaction(write=False) as con:
+        rows = list(con.execute("SELECT * FROM api_usage ORDER BY started_at"))
+    assert [row["status"] for row in rows] == ["succeeded", "succeeded", "failed"]
+    assert all(row["item_id"] == str(item.id) for row in rows)
+    assert rows[-1]["cost"] is None
+    assert rows[0]["input_tokens"] == 20
+    assert rows[0]["output_tokens"] == 10
+    assert rows[0]["cost_kind"] == "actual"
+    assert Decimal(rows[0]["cost"]) == Decimal("0.0000033")
     for request in requests:
         assert request["provider"] == {"require_parameters": True, "allow_fallbacks": False}
         assert request["messages"][0]["role"] == "system"

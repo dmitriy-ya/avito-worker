@@ -24,6 +24,7 @@ from avito_worker.adapters.images.service import PhotoStageService
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Database
 from avito_worker.adapters.telegram.access import OwnerGuard
+from avito_worker.application.api_usage import UsageMeter
 from avito_worker.config import Settings
 from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
@@ -80,7 +81,10 @@ def configure_photo_router(
     processor = build_image_processor(
         max_file_bytes=settings.max_photo_file_bytes, max_pixels=settings.max_photo_pixels,
     )
-    service = PhotoStageService(db, store, processor, segmenter=build_segmentation(settings))
+    service = PhotoStageService(
+        db, store, processor,
+        segmenter=build_segmentation(settings, UsageMeter(db.record_api_usage)),
+    )
 
     async def find_item(owner_id: int, item_id: UUID) -> Item | None:
         try:

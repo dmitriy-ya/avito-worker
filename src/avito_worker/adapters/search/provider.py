@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 
 import aiohttp
 
+from avito_worker.application.api_usage import UsageMeter
 from avito_worker.config import Settings
 from avito_worker.domain.models import Comparable, Item
 
@@ -127,9 +128,14 @@ def parse_results(
 class YandexMarketSearch:
     version = "yandex-avito-snippets-v1"
 
-    def __init__(self, api_key: str, folder_id: str) -> None:
+    def __init__(
+        self, api_key: str, folder_id: str, meter: UsageMeter | None = None,
+        cost: Decimal | None = None,
+    ) -> None:
         self.api_key = api_key
         self.folder_id = folder_id
+        self.meter = meter or UsageMeter()
+        self.cost = cost
 
     async def search(self, item: Item) -> list[Comparable]:
         item_type = item.facts.get("type")
@@ -142,38 +148,44 @@ class YandexMarketSearch:
         observed_condition = _condition(condition.value or "") if condition else None
         query = " ".join([*words, *brand_words, "site:avito.ru"])
         try:
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=15, connect=5), trust_env=False,
-            ) as session:
-                async with session.post(
-                    _URL, headers={"Authorization": f"Api-Key {self.api_key}"},
-                    json={
-                        "query": {
-                            "searchType": "SEARCH_TYPE_RU", "queryText": query,
-                            "familyMode": "FAMILY_MODE_STRICT",
-                            "fixTypoMode": "FIX_TYPO_MODE_OFF",
+            async with self.meter.request("yandex", "market_search") as event:
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=15, connect=5), trust_env=False,
+                ) as session:
+                    async with session.post(
+                        _URL, headers={"Authorization": f"Api-Key {self.api_key}"},
+                        json={
+                            "query": {
+                                "searchType": "SEARCH_TYPE_RU", "queryText": query,
+                                "familyMode": "FAMILY_MODE_STRICT",
+                                "fixTypoMode": "FIX_TYPO_MODE_OFF",
+                            },
+                            "groupSpec": {
+                                "groupMode": "GROUP_MODE_FLAT", "groupsOnPage": "20",
+                                "docsInGroup": "1",
+                            },
+                            "maxPassages": "4",
+                            "region": "225",
+                            "folderId": self.folder_id,
+                            "responseFormat": "FORMAT_XML",
                         },
-                        "groupSpec": {
-                            "groupMode": "GROUP_MODE_FLAT", "groupsOnPage": "20",
-                            "docsInGroup": "1",
-                        },
-                        "maxPassages": "4",
-                        "region": "225",
-                        "folderId": self.folder_id,
-                        "responseFormat": "FORMAT_XML",
-                    },
-                    allow_redirects=False,
-                ) as response:
-                    response.raise_for_status()
-                    if response.status != 200:
-                        raise ValueError("Unexpected search status")
-                    body = bytearray()
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        body.extend(chunk)
-                        if len(body) > _RESPONSE_LIMIT:
-                            raise ValueError("Oversized search response")
-            result = json.loads(body)
-            return parse_results(result["rawData"], words, brand_words, observed_condition)
+                        allow_redirects=False,
+                    ) as response:
+                        response.raise_for_status()
+                        if response.status != 200:
+                            raise ValueError("Unexpected search status")
+                        request_id = response.headers.get("x-request-id")
+                        if isinstance(request_id, str):
+                            event.provider_request_id = request_id
+                        if self.cost is not None:
+                            event.set_cost(self.cost, "RUB", "estimated")
+                        body = bytearray()
+                        async for chunk in response.content.iter_chunked(64 * 1024):
+                            body.extend(chunk)
+                            if len(body) > _RESPONSE_LIMIT:
+                                raise ValueError("Oversized search response")
+                result = json.loads(body)
+                return parse_results(result["rawData"], words, brand_words, observed_condition)
         except (
             aiohttp.ClientError, TimeoutError, ValueError, ElementTree.ParseError,
             KeyError, TypeError,
@@ -181,9 +193,13 @@ class YandexMarketSearch:
             raise RuntimeError("Market search unavailable") from None
 
 
-def build_search_provider(settings: Settings) -> YandexMarketSearch | None:
+def build_search_provider(
+    settings: Settings, meter: UsageMeter | None = None,
+) -> YandexMarketSearch | None:
     settings.validate_market_search()
     key, folder = settings.yandex_search_api_key, settings.yandex_search_folder_id
     if key and folder:
-        return YandexMarketSearch(key.get_secret_value(), folder)
+        return YandexMarketSearch(
+            key.get_secret_value(), folder, meter, settings.yandex_search_cost_rub,
+        )
     return None

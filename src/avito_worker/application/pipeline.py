@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID, uuid4
 
+from avito_worker.application.api_usage import usage_item
 from avito_worker.application.dependencies import DEPENDENCIES, item_inputs
 from avito_worker.application.ports import ArtifactStore, ItemRepository, StageRepository
 from avito_worker.domain.errors import (
@@ -90,9 +91,10 @@ class Pipeline:
             return claimed
         logger.info("stage_started", extra={"stage_name": stage})
         try:
-            output = await implementation.execute(
-                StageInput(item, json.loads(inputs)["parameters"], dependencies)
-            )
+            with usage_item(item_id):
+                output = await implementation.execute(
+                    StageInput(item, json.loads(inputs)["parameters"], dependencies)
+                )
             path = await self.artifacts.write(
                 item_id, f"{claimed.id}.json",
                 json.dumps(output, ensure_ascii=False, allow_nan=False).encode(),
