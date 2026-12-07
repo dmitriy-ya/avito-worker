@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
-from avito_worker.domain.models import Comparable, Draft, Fact, Item, Photo, StageName, StageRun
+from avito_worker.domain.models import Comparable, Draft, Item, Photo, StageName, StageRun
+from avito_worker.domain.recognition import RecognitionResult
 
 
 class ItemRepository(Protocol):
@@ -31,7 +32,7 @@ class ImageProcessor(Protocol):
 
 
 class Recognizer(Protocol):
-    async def recognize(self, photos: list[Photo]) -> dict[str, Fact]: ...
+    async def recognize(self, photos: list[Photo]) -> RecognitionResult: ...
 
 
 class MarketSearch(Protocol):

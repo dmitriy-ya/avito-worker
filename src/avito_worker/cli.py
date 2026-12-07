@@ -4,9 +4,11 @@ import argparse
 import asyncio
 import json
 
+from aiogram.exceptions import TelegramAPIError
 from pydantic import ValidationError
 from pydantic_settings.exceptions import SettingsError
 
+from avito_worker.adapters.telegram.connectivity import WebhookConfiguredError, explain_error
 from avito_worker.cli_storage import add_storage_commands, run_storage
 from avito_worker.config import Settings
 from avito_worker.diagnostics import doctor
@@ -18,16 +20,28 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Personal Telegram listing assistant")
     parser.add_argument("--env-file", default=".env", help="Explicit configuration file")
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("doctor", help="Offline configuration/storage/schema checks")
+    doctor_parser = sub.add_parser("doctor", help="Configuration/storage/schema checks")
+    doctor_parser.add_argument(
+        "--telegram", action="store_true", help="Also check Telegram API without reading updates"
+    )
     check = sub.add_parser("runtime-check", help="Offline lifecycle and single-instance check")
     check.add_argument("--seconds", type=float, default=None)
     sub.add_parser("bot", help="Start Telegram polling (requires configured credentials)")
+    sub.add_parser("setup-owner", help="Pair your own private Telegram chat (uses network)")
     add_storage_commands(sub)
     args = parser.parse_args(argv)
     try:
         settings = Settings(_env_file=args.env_file)
         if args.command in (None, "doctor"):
             report, code = doctor(settings)
+            if getattr(args, "telegram", False):
+                from avito_worker.diagnostics import check_telegram
+
+                report["network_used"] = True
+                result = asyncio.run(check_telegram(settings))
+                report["checks"]["telegram"] = result
+                if result["status"] != "ok":
+                    report["status"], code = "error", 1
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return code
         if args.command in ("db", "item", "stage"):
@@ -38,6 +52,10 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--seconds must be in (0, 86400]")
             asyncio.run(lifecycle_check(settings, args.seconds))
             return 0
+        if args.command == "setup-owner":
+            from avito_worker.adapters.telegram.onboarding import setup_owner
+
+            return asyncio.run(setup_owner(settings))
         settings.validate_bot_credentials()
         from avito_worker.adapters.telegram.runtime import run
 
@@ -55,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyError:
         print("Item not found. Check the ID and data directory.")
+        return 2
+    except WebhookConfiguredError:
+        print("У бота настроен webhook. Long polling недоступен; webhook автоматически не удалён.")
+        return 2
+    except TelegramAPIError as error:
+        print(explain_error(error))
         return 2
     except (ValueError, OSError):
         print("Startup failed: check credentials, data directory and permissions.")

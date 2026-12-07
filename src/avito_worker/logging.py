@@ -10,6 +10,7 @@ EVENTS = {
     "bot_started",
     "bot_stopped",
     "operation_failed",
+    "telegram_startup_retry",
 }
 
 

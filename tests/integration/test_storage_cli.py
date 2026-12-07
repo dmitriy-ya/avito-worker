@@ -19,7 +19,7 @@ def test_local_storage_workflow_and_explicit_fake(tmp_path, monkeypatch):
             code = main(list(arguments))
         return code, output.getvalue()
 
-    assert json.loads(run("db", "init")[1])["schema_version"] == 1
+    assert json.loads(run("db", "init")[1])["schema_version"] == 2
     code, raw = run("item", "new", "--owner-id", "42")
     assert code == 0
     item_id = json.loads(raw)["id"]

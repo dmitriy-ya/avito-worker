@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import UUID
 
 from avito_worker.application.dependencies import changed_stages, downstream
+from avito_worker.domain.batches import Batch, PreliminaryDraft
 from avito_worker.domain.conversation import Conversation as Conversation
 from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Draft, Item, Photo, StageName, StageRun
@@ -143,6 +144,28 @@ class Database:
 
         return await asyncio.to_thread(query)
 
+    async def latest_item_with_photos(self, owner_id: int) -> Item | None:
+        def query() -> Item | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    """
+                    SELECT items.id
+                    FROM items
+                    WHERE items.owner_id = ? AND NOT EXISTS (
+                        SELECT 1 FROM photo_batches WHERE photo_batches.item_id = items.id
+                    ) AND EXISTS (
+                        SELECT 1 FROM photos
+                        WHERE photos.item_id = items.id AND photos.position IS NOT NULL
+                    )
+                    ORDER BY items.created_at DESC, items.id DESC
+                    LIMIT 1
+                    """,
+                    (owner_id,),
+                ).fetchone()
+                return self._get(connection, UUID(row["id"])) if row else None
+
+        return await asyncio.to_thread(query)
+
     @staticmethod
     def _write_photos(connection: sqlite3.Connection, item: Item) -> None:
         # Keep departed photos addressable by historical draft versions.
@@ -213,6 +236,23 @@ class Database:
     async def save(self, item: Item, *, expected_revision: int) -> None:
         await self._save(item, expected_revision)
 
+    async def save_for_stage(
+        self, item: Item, *, expected_revision: int, run: StageRun,
+    ) -> None:
+        """Apply a successful stage result only while it is still current for this item."""
+        def save() -> None:
+            with self.transaction() as connection:
+                row = connection.execute(
+                    "SELECT * FROM stage_runs WHERE id = ? AND item_id = ? AND stage = ? "
+                    "AND status = 'succeeded' AND invalidated = 0",
+                    (str(run.id), str(item.id), run.stage),
+                ).fetchone()
+                if row is None or self._stage_run(row) != run:
+                    raise StaleRevisionError("Stage result is no longer current")
+                self._write_item(connection, item, expected_revision)
+
+        await asyncio.to_thread(save)
+
     async def _save(self, item: Item, expected_revision: int | None) -> None:
         def save() -> None:
             with self.transaction() as connection:
@@ -247,6 +287,7 @@ class Database:
     async def apply_intake(
         self, update_id: int, conversation: Conversation, *,
         item: Item | None = None, expected_revision: int | None = None,
+        start_batch: bool = False,
     ) -> bool:
         def save() -> bool:
             with self.transaction() as connection:
@@ -260,6 +301,12 @@ class Database:
                     if item.owner_id != conversation.owner_id:
                         raise ValueError("Conversation and item owners differ")
                     self._write_item(connection, item, expected_revision)
+                    if start_batch:
+                        batch = Batch(item_id=item.id, owner_id=item.owner_id)
+                        connection.execute(
+                            "INSERT INTO photo_batches VALUES (?, ?, ?, ?)",
+                            (str(item.id), item.owner_id, batch.revision, batch.model_dump_json()),
+                        )
                 connection.execute(
                     "INSERT INTO conversations VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(owner_id) DO UPDATE SET item_id = excluded.item_id, "
@@ -271,6 +318,65 @@ class Database:
                 return True
 
         return await asyncio.to_thread(save)
+
+    async def get_batch(self, owner_id: int, item_id: UUID) -> Batch | None:
+        def query() -> Batch | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    "SELECT data FROM photo_batches WHERE item_id = ? AND owner_id = ?",
+                    (str(item_id), owner_id),
+                ).fetchone()
+                return Batch.model_validate_json(row["data"]) if row else None
+
+        return await asyncio.to_thread(query)
+
+    async def save_batch(self, batch: Batch, *, items: list[Item] | None = None) -> None:
+        def save() -> None:
+            with self.transaction() as connection:
+                source = self._get(connection, batch.item_id)
+                if source.owner_id != batch.owner_id or source.revision != batch.source_revision:
+                    raise StaleRevisionError("Batch source changed")
+                result = connection.execute(
+                    "UPDATE photo_batches SET data = ?, revision = ? "
+                    "WHERE item_id = ? AND owner_id = ? AND revision = ?",
+                    (batch.model_dump_json(), batch.revision, str(batch.item_id),
+                     batch.owner_id, batch.revision - 1),
+                )
+                if result.rowcount != 1:
+                    raise StaleRevisionError("Batch layout changed")
+                for item in items or []:
+                    self._write_item(connection, item, None)
+
+        await asyncio.to_thread(save)
+
+    async def get_preliminary_draft(self, item: Item) -> PreliminaryDraft | None:
+        def query() -> PreliminaryDraft | None:
+            with self.transaction(write=False) as connection:
+                row = connection.execute(
+                    "SELECT data FROM preliminary_drafts WHERE item_id = ? AND item_revision = ?",
+                    (str(item.id), item.revision),
+                ).fetchone()
+                return PreliminaryDraft.model_validate_json(row["data"]) if row else None
+
+        return await asyncio.to_thread(query)
+
+    async def save_preliminary_item(
+        self, item: Item, draft: PreliminaryDraft | None, *, expected_revision: int,
+    ) -> None:
+        def save() -> None:
+            with self.transaction() as connection:
+                self._write_item(connection, item, expected_revision)
+                if draft is not None:
+                    if (draft.item_id, draft.item_revision) != (item.id, item.revision):
+                        raise ValueError("Draft targets a different item revision")
+                    if draft.photo_ids != [photo.id for photo in item.photos]:
+                        raise ValueError("Draft photos do not match the item")
+                    connection.execute(
+                        "INSERT INTO preliminary_drafts VALUES (?, ?, ?)",
+                        (str(item.id), item.revision, draft.model_dump_json()),
+                    )
+
+        await asyncio.to_thread(save)
 
     async def save_draft(self, draft: Draft) -> None:
         def save() -> None:

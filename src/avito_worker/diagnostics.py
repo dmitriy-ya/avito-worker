@@ -37,3 +37,31 @@ def doctor(settings: Settings) -> tuple[dict, int]:
     failed = checks["storage"] != "ok" or checks["database_schema"] == "invalid"
     report["status"] = "error" if failed else "ok"
     return report, 1 if failed else 0
+
+
+async def check_telegram(settings: Settings) -> dict:
+    """Explicit network check; no message sends, polling or configuration changes."""
+    from aiogram import Bot
+    from aiogram.client.session.aiohttp import AiohttpSession
+    from aiogram.exceptions import TelegramAPIError
+
+    from avito_worker.adapters.telegram.connectivity import (
+        WebhookConfiguredError,
+        explain_error,
+        verify_connection,
+    )
+
+    if not settings.telegram_bot_token:
+        return {"status": "error", "reason": "Задайте AW_TELEGRAM_BOT_TOKEN в .env."}
+    try:
+        async with Bot(
+            settings.telegram_bot_token.get_secret_value(), session=AiohttpSession(timeout=12)
+        ).context() as bot:
+            await verify_connection(bot)
+        return {"status": "ok", "token_valid": True, "webhook_configured": False}
+    except WebhookConfiguredError:
+        return {"status": "error", "reason": "У бота настроен webhook; он не изменён."}
+    except TelegramAPIError as error:
+        return {"status": "error", "reason": explain_error(error)}
+    except ValueError:
+        return {"status": "error", "reason": "Неверный формат токена Telegram."}

@@ -2,6 +2,7 @@ import asyncio
 import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
+from importlib.resources import files
 from uuid import uuid4
 
 import pytest
@@ -22,7 +23,7 @@ async def test_migrations_and_item_survive_reopen(tmp_path):
     database = Database(path)
     assert database.schema_version() == 0
     assert not path.parent.exists()
-    assert database.migrate() == 1
+    assert database.migrate() == 2
     original = new_item().model_copy(update={"purchase_price": Decimal("12.34")})
     await database.create(original)
 
@@ -34,7 +35,30 @@ async def test_migrations_and_item_survive_reopen(tmp_path):
             "SELECT purchase_kopecks, created_at FROM items WHERE id = ?", (str(original.id),)
         ).fetchone()
         assert tuple(row) == (1234, original.created_at.astimezone(UTC).isoformat())
-        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+
+
+async def test_batch_migration_preserves_existing_collection(tmp_path):
+    path = tmp_path / "app.sqlite3"
+    initial = files("avito_worker.adapters.storage") / "migrations" / "001_initial.sql"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(initial.read_text(encoding="utf-8"))
+        connection.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, "
+                           "applied_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO schema_migrations VALUES (1, '2026-03-15T00:00:00Z')")
+    database = Database(path)
+    item = new_item().model_copy(update={
+        "photos": [Photo(id=uuid4(), sha256="synthetic", original_path="originals/photo.jpg")],
+    })
+    conversation = Conversation(item.owner_id, item.id, "collecting", {"start_message_id": 1})
+    assert await database.apply_intake(1, conversation, item=item)
+
+    updated = open_database(path)
+    assert updated.schema_version() == 2
+    assert await updated.get(item.id) == item
+    assert await updated.get_conversation(item.owner_id) == conversation
+    assert await updated.latest_item_with_photos(item.owner_id) == item
+    assert await updated.get_batch(item.owner_id, item.id) is None
 
 
 async def test_item_revision_and_photo_write_are_atomic(tmp_path):

@@ -1,9 +1,129 @@
-"""Future composition root: aiogram polling plus the reminder worker."""
+"""Compose and run the Telegram long-polling intake."""
 
+import asyncio
+import logging
+from contextlib import AsyncExitStack, ExitStack
+from typing import Protocol
+
+from aiogram import Bot, Dispatcher, Router
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.types import Message
+
+from avito_worker.adapters.ai.openai_client import build_client
+from avito_worker.adapters.images.batch_sheet import render_batch_sheet
+from avito_worker.adapters.images.pillow_processor import build_image_processor
+from avito_worker.adapters.images.validation import (
+    ImageInspector,
+    InvalidImageError,
+    build_image_inspector,
+)
+from avito_worker.adapters.storage.files import FileArtifactStore, build_artifact_store
+from avito_worker.adapters.storage.sqlite import Database, open_database
+from avito_worker.adapters.telegram.access import build_owner_guard
+from avito_worker.adapters.telegram.connectivity import verify_connection
+from avito_worker.adapters.telegram.handlers import batches, intake, listings
+from avito_worker.application.batches import BatchGrouper, BatchService
+from avito_worker.application.intake import IncomingPhotoError, IntakeService
+from avito_worker.application.ports import Recognizer
+from avito_worker.application.preliminary import PreliminaryListings
 from avito_worker.config import Settings
-from avito_worker.domain.errors import FeatureNotImplementedError
+from avito_worker.domain.batches import MAX_BATCH_PHOTOS, Batch
+from avito_worker.domain.models import Item
+from avito_worker.runtime import acquire_locks
+
+logger = logging.getLogger(__name__)
+
+
+class Vision(BatchGrouper, Recognizer, Protocol):
+    version: str
+
+
+def build_dispatcher(
+    settings: Settings,
+    db: Database,
+    store: FileArtifactStore,
+    processor: ImageInspector,
+    *,
+    on_finished: intake.FinishedHandler | None = None,
+    vision: Vision | None = None,
+) -> Dispatcher:
+    def inspect_format(content: bytes) -> str:
+        try:
+            return processor.inspect(content).format
+        except InvalidImageError as error:
+            raise IncomingPhotoError(str(error)) from None
+
+    dispatcher = Dispatcher()
+    router = Router(name="intake")
+    guard = build_owner_guard(settings.telegram_owner_id)
+    router.message.outer_middleware(guard)
+    router.callback_query.outer_middleware(guard)
+    service = IntakeService(
+        db,
+        store,
+        inspect_format,
+        max_files=settings.max_photo_files,
+        max_file_bytes=settings.max_photo_file_bytes,
+    )
+    batch_service = BatchService(db, store, vision)
+    preliminary = PreliminaryListings(
+        db, store, vision, recognition_version=vision.version if vision else "unconfigured",
+    )
+    listing_messages = listings.ListingMessages(preliminary)
+    preview_processor = build_image_processor(
+        max_file_bytes=settings.max_photo_file_bytes,
+        max_pixels=settings.max_photo_pixels,
+    )
+
+    async def make_sheet(batch: Batch, item: Item) -> bytes:
+        return await render_batch_sheet(batch, item, store, preview_processor)
+
+    async def prepare_single(message: Message, item: Item) -> None:
+        listing_messages.start(message, item)
+
+    on_batch_finished = batches.register(router, batch_service, listing_messages, make_sheet)
+    intake.register(
+        router, service,
+        on_finished=on_finished or (prepare_single if vision is not None else None),
+        on_batch_finished=on_batch_finished,
+    )
+    listings.register(router, listing_messages)
+    dispatcher.include_router(router)
+    return dispatcher
 
 
 async def run(settings: Settings) -> None:
     settings.validate_bot_credentials()
-    raise FeatureNotImplementedError("Wire aiogram, SQLite, adapters and graceful shutdown")
+    with ExitStack() as stack:
+        acquire_locks(stack, settings)
+        database = await asyncio.to_thread(open_database, settings.data_dir / "app.sqlite3")
+        store = build_artifact_store(settings.data_dir)
+        processor = build_image_inspector(
+            max_file_bytes=settings.max_photo_file_bytes,
+            max_pixels=settings.max_photo_pixels,
+        )
+        async with AsyncExitStack() as async_stack:
+            vision = None
+            if settings.ai_mode == "live":
+                vision = build_client(
+                    api_key=settings.openai_api_key.get_secret_value(),
+                    model=settings.openai_model,
+                    originals=store,
+                    max_photos=max(MAX_BATCH_PHOTOS, settings.max_photo_files),
+                    processor=build_image_processor(
+                        max_file_bytes=settings.max_photo_file_bytes,
+                        max_pixels=settings.max_photo_pixels,
+                    ),
+                )
+                async_stack.push_async_callback(vision.close)
+            dispatcher = build_dispatcher(settings, database, store, processor, vision=vision)
+            bot = await async_stack.enter_async_context(Bot(
+                settings.telegram_bot_token.get_secret_value(),
+                session=AiohttpSession(timeout=30),
+            ).context())
+            await verify_connection(bot)
+            logger.info("bot_started")
+            try:
+                await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+            finally:
+                logger.info("bot_stopped")

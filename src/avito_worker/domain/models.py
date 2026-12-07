@@ -17,6 +17,7 @@ class ItemStatus(StrEnum):
     COLLECTING = "collecting"
     PROCESSING = "processing"
     NEEDS_INPUT = "needs_input"
+    PRELIMINARY = "preliminary"
     DRAFT_READY = "draft_ready"
     QUEUED = "queued"
     PUBLISHED = "published"  # User-confirmed manual publication only.

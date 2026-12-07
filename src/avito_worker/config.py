@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     openai_model: str | None = None
     ai_mode: Literal["stub", "live"] = "stub"
+    max_photo_files: int = Field(default=20, ge=1, le=50)
+    max_photo_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
+    max_photo_pixels: int = Field(default=25_000_000, ge=1, le=50_000_000)
     optional_questions: bool = True
     planning_days: int = Field(default=7, ge=1, le=31)
     daily_listing_limit: int = Field(default=3, ge=1)

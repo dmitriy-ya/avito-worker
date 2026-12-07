@@ -1,0 +1,68 @@
+"""Validate file formats and limits before accepting immutable photo originals."""
+
+from dataclasses import dataclass
+from io import BytesIO
+
+from PIL import Image, ImageOps
+
+_SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP")
+
+
+class InvalidImageError(ValueError):
+    """The original could not be decoded within the supported image limits."""
+
+
+@dataclass(frozen=True, slots=True)
+class ImageInfo:
+    format: str
+    size: tuple[int, int]
+    oriented_size: tuple[int, int]
+    exif_orientation: int
+
+
+class ImageInspector:
+    def __init__(self, *, max_file_bytes: int, max_pixels: int) -> None:
+        if max_file_bytes < 1 or max_pixels < 1:
+            raise ValueError("Лимиты изображения должны быть положительными.")
+        self.max_file_bytes = max_file_bytes
+        self.max_pixels = max_pixels
+
+    def _open(self, content: bytes) -> Image.Image:
+        return Image.open(BytesIO(content), formats=list(_SUPPORTED_FORMATS))
+
+    def _decode(self, content: bytes) -> tuple[Image.Image, ImageInfo]:
+        if not content or len(content) > self.max_file_bytes:
+            raise InvalidImageError("Файл пуст или превышает ограничение размера.")
+        try:
+            with self._open(content) as source:
+                width, height = source.size
+                if width * height > self.max_pixels:
+                    raise InvalidImageError("Изображение превышает ограничение числа пикселей.")
+                if getattr(source, "n_frames", 1) != 1:
+                    raise InvalidImageError("Многокадровые изображения не поддерживаются.")
+                source_format = source.format or ""
+                source.verify()
+
+            with self._open(content) as source:
+                orientation = source.getexif().get(274, 1)
+                oriented = ImageOps.exif_transpose(source)
+                info = ImageInfo(source_format, source.size, oriented.size, orientation)
+                return oriented, info
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+            raise InvalidImageError("Изображение превышает ограничение числа пикселей.") from None
+        except InvalidImageError:
+            raise
+        except (OSError, ValueError, SyntaxError, EOFError, OverflowError):
+            raise InvalidImageError("Не удалось прочитать изображение JPG, PNG или WebP.") from None
+
+    def inspect(self, content: bytes) -> ImageInfo:
+        """Validate the entire image and report dimensions before and after orientation."""
+        image, info = self._decode(content)
+        image.close()
+        return info
+
+
+def build_image_inspector(
+    *, max_file_bytes: int = 20 * 1024 * 1024, max_pixels: int = 25_000_000
+) -> ImageInspector:
+    return ImageInspector(max_file_bytes=max_file_bytes, max_pixels=max_pixels)
