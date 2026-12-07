@@ -5,7 +5,14 @@ import pytest
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import AnswerCallbackQuery, GetFile, SendMessage, SendPhoto
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    GetFile,
+    SendDocument,
+    SendMediaGroup,
+    SendMessage,
+    SendPhoto,
+)
 from aiogram.types import File, Message, Update
 from PIL import Image
 
@@ -28,6 +35,7 @@ class FakeTelegramSession(BaseSession):
         self.requested = []
         self.files = {}
         self.streamed = []
+        self.uploaded = []
 
     async def close(self):
         pass
@@ -39,12 +47,24 @@ class FakeTelegramSession(BaseSession):
                 "message_id": 900 + len(self.outbound), "date": NOW,
                 "chat": {"id": method.chat_id, "type": "private"}, "text": method.text,
             })
-        if isinstance(method, SendPhoto):
+        if isinstance(method, (SendMediaGroup, SendPhoto, SendDocument)):
+            if isinstance(method, SendMediaGroup):
+                files = [entry.media for entry in method.media]
+            else:
+                files = [method.photo if isinstance(method, SendPhoto) else method.document]
+            self.uploaded.append([
+                b"".join([chunk async for chunk in media.read(bot)]) for media in files
+            ])
             self.outbound.append(method)
-            return Message.model_validate({
-                "message_id": 900 + len(self.outbound), "date": NOW,
-                "chat": {"id": method.chat_id, "type": "private"}, "caption": method.caption,
-            })
+            results = [
+                Message.model_validate({
+                    "message_id": 900 + index, "date": NOW,
+                    "chat": {"id": method.chat_id, "type": "private"},
+                    "caption": getattr(method, "caption", None),
+                })
+                for index in range(len(files))
+            ]
+            return results if isinstance(method, SendMediaGroup) else results[0]
         if isinstance(method, AnswerCallbackQuery):
             self.outbound.append(method)
             return True
@@ -142,11 +162,11 @@ async def test_album_and_document_survive_restart_and_finish_is_idempotent(teleg
     assert session.requested == ["album_1", "album_2", "document", "document"]
     done = callback(8, button)
     await dispatcher.feed_update(bot, done)
-    assert "Фото сохранено: 3" in session.outbound[-1].text
-    assert "пока недоступна" in session.outbound[-1].text
+    assert "Фото сохранено: 3" in session.outbound[-3].text
+    assert "Квадратные фото готовы" in session.outbound[-1].text
     item = await db.get(item_id)
     assert item.status == ItemStatus.PROCESSING
-    assert item.revision == 5
+    assert item.revision == 6
     assert [await store.read(photo.original_path) for photo in item.photos] == list(
         session.files.values()
     )
@@ -309,3 +329,43 @@ async def test_empty_cancelled_collection_does_not_show_another_owners_photos(te
     assert response.startswith("Сбор отменён.\nФото: 0")
     assert "Последняя вещь с фотографиями" not in response
     assert "остались в архиве" not in response
+
+
+async def test_photo_processing_is_automatic_and_original_survives_restart(telegram):
+    bot, session, _, restart = telegram
+    dispatcher, db = restart()
+    await dispatcher.feed_update(bot, message(1, 100, text="/new"))
+    done = session.outbound[-1].reply_markup.inline_keyboard[0][0].callback_data
+    item_id = (await db.get_conversation(OWNER)).item_id
+    original = fixture_image("teal")
+    session.files["sample"] = original
+    await dispatcher.feed_update(bot, message(2, 101, document=file("sample")))
+    await dispatcher.feed_update(bot, callback(3, done))
+    keyboard = {
+        button.text: button.callback_data
+        for row in session.outbound[-1].reply_markup.inline_keyboard for button in row
+    }
+    assert set(keyboard) == {"Оригинал"}
+    assert isinstance(session.outbound[-2], SendDocument)
+    with Image.open(BytesIO(session.uploaded[-1][0])) as preview:
+        assert preview.size == (1600, 1600)
+    before = await db.get(item_id)
+
+    dispatcher, db = restart()
+    await dispatcher.feed_update(bot, callback(4, keyboard["Оригинал"], user=999))
+    assert session.uploaded[-1] != [original]
+    await dispatcher.feed_update(bot, callback(5, keyboard["Оригинал"]))
+    assert isinstance(session.outbound[-1], SendDocument)
+    assert session.uploaded[-1] == [original]
+    assert await db.get(item_id) == before
+
+    transform = before.photos[0].transform
+    assert transform["crop_box"] == [0, 1, 6, 7]
+    assert transform["applied_brightness"] > 100
+    assert transform["applied_contrast"] > 100
+
+    await dispatcher.feed_update(bot, message(6, 102, text=f"/photos {item_id}"))
+    assert "Яркость и контраст скорректированы" in session.outbound[-1].text
+    with Image.open(BytesIO(session.uploaded[-1][0])) as preview:
+        assert preview.size == (1600, 1600)
+    assert await db.get(item_id) == before

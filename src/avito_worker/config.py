@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     timezone: str = "Europe/Moscow"
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = Field(default=None, gt=0)
+    background_mode: Literal["local", "photoroom"] = "local"
+    photoroom_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     openai_model: str | None = None
     ai_mode: Literal["stub", "live"] = "stub"
@@ -31,7 +33,8 @@ class Settings(BaseSettings):
     scheduler_poll_seconds: int = Field(default=30, ge=1)
 
     @field_validator(
-        "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model", mode="before"
+        "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model",
+        "photoroom_api_key", mode="before",
     )
     @classmethod
     def blank_to_none(cls, value: object) -> object:
@@ -80,3 +83,7 @@ class Settings(BaseSettings):
             raise ValueError("Invalid Telegram bot token format") from None
         if self.ai_mode == "live" and (not self.openai_api_key or not self.openai_model):
             raise ValueError("Live AI requires AW_OPENAI_API_KEY and AW_OPENAI_MODEL")
+
+    def validate_background_provider(self) -> None:
+        if self.background_mode == "photoroom" and not self.photoroom_api_key:
+            raise ValueError("Photoroom requires AW_PHOTOROOM_API_KEY")

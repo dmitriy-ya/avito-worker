@@ -15,7 +15,7 @@ from avito_worker.application.dependencies import changed_stages, downstream
 from avito_worker.domain.batches import Batch, PreliminaryDraft
 from avito_worker.domain.conversation import Conversation as Conversation
 from avito_worker.domain.errors import StaleRevisionError
-from avito_worker.domain.models import Draft, Item, Photo, StageName, StageRun
+from avito_worker.domain.models import Draft, Item, ItemStatus, Photo, StageName, StageRun
 
 STAGE_LEASE = timedelta(minutes=10)
 
@@ -249,7 +249,22 @@ class Database:
                 ).fetchone()
                 if row is None or self._stage_run(row) != run:
                     raise StaleRevisionError("Stage result is no longer current")
+                old_item = self._get(connection, item.id)
                 self._write_item(connection, item, expected_revision)
+                if run.stage == StageName.PHOTOS and item.status == ItemStatus.PRELIMINARY:
+                    if changed_stages(old_item, item) <= {StageName.EXPORT}:
+                        draft_row = connection.execute(
+                            "SELECT data FROM preliminary_drafts "
+                            "WHERE item_id = ? AND item_revision = ?",
+                            (str(item.id), expected_revision),
+                        ).fetchone()
+                        if draft_row is not None:
+                            draft = PreliminaryDraft.model_validate_json(draft_row["data"])
+                            updated = draft.model_copy(update={"item_revision": item.revision})
+                            connection.execute(
+                                "INSERT INTO preliminary_drafts VALUES (?, ?, ?)",
+                                (str(item.id), item.revision, updated.model_dump_json()),
+                            )
 
         await asyncio.to_thread(save)
 

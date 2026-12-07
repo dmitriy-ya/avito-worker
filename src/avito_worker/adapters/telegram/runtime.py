@@ -21,7 +21,7 @@ from avito_worker.adapters.storage.files import FileArtifactStore, build_artifac
 from avito_worker.adapters.storage.sqlite import Database, open_database
 from avito_worker.adapters.telegram.access import build_owner_guard
 from avito_worker.adapters.telegram.connectivity import verify_connection
-from avito_worker.adapters.telegram.handlers import batches, intake, listings
+from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos
 from avito_worker.application.batches import BatchGrouper, BatchService
 from avito_worker.application.intake import IncomingPhotoError, IntakeService
 from avito_worker.application.ports import Recognizer
@@ -78,17 +78,24 @@ def build_dispatcher(
     async def make_sheet(batch: Batch, item: Item) -> bytes:
         return await render_batch_sheet(batch, item, store, preview_processor)
 
+    photo_router, show_previews = photos.configure_photo_router(
+        settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
+    )
+
     async def prepare_single(message: Message, item: Item) -> None:
-        listing_messages.start(message, item)
+        prepared = await show_previews(message, item)
+        if prepared is not None and vision is not None:
+            listing_messages.start(message, prepared)
 
     on_batch_finished = batches.register(router, batch_service, listing_messages, make_sheet)
     intake.register(
         router, service,
-        on_finished=on_finished or (prepare_single if vision is not None else None),
+        on_finished=on_finished or prepare_single,
         on_batch_finished=on_batch_finished,
     )
     listings.register(router, listing_messages)
     dispatcher.include_router(router)
+    dispatcher.include_router(photo_router)
     return dispatcher
 
 

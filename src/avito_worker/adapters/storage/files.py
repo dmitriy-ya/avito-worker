@@ -3,7 +3,7 @@
 import asyncio
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -75,7 +75,7 @@ class FileArtifactStore:
                         )
                     except FileExistsError:
                         if self._read_at(directory, path.name) != content:
-                            raise FileExistsError("Original already exists with different content")
+                            raise FileExistsError("Artifact already exists with different content")
                 else:
                     os.replace(temp, path.name, src_dir_fd=directory, dst_dir_fd=directory)
             finally:
@@ -104,7 +104,7 @@ class FileArtifactStore:
         return await self._store(item_id, "runs", name, content)
 
     async def write_processed(self, item_id: UUID, name: str, content: bytes) -> Path:
-        return await self._store(item_id, "processed", name, content)
+        return await self._store(item_id, "processed", name, content, immutable=True)
 
     async def write_export(self, item_id: UUID, name: str, content: bytes) -> Path:
         return await self._store(item_id, "exports", name, content)
@@ -118,6 +118,23 @@ class FileArtifactStore:
                 return self._read_at(directory, relative.name)
 
         return await asyncio.to_thread(read)
+
+    async def stream(self, path: str | Path, chunk_size: int) -> AsyncIterator[bytes]:
+        relative = Path(path)
+        _validate(relative)
+        with self._directory(relative.parent.parts, create=False) as directory:
+            with self._open_file(directory, relative.name) as descriptor:
+                while True:
+                    read = asyncio.create_task(asyncio.to_thread(os.read, descriptor, chunk_size))
+                    try:
+                        chunk = await asyncio.shield(read)
+                    except asyncio.CancelledError:
+                        # Keep the descriptor open until the worker has finished with it.
+                        await read
+                        raise
+                    if not chunk:
+                        return
+                    yield chunk
 
 
 def build_artifact_store(root: Path) -> FileArtifactStore:

@@ -30,7 +30,9 @@ class ImageInspector:
     def _open(self, content: bytes) -> Image.Image:
         return Image.open(BytesIO(content), formats=list(_SUPPORTED_FORMATS))
 
-    def _decode(self, content: bytes) -> tuple[Image.Image, ImageInfo]:
+    def _decode(
+        self, content: bytes, *, sample_size: int | None = None,
+    ) -> tuple[Image.Image, ImageInfo]:
         if not content or len(content) > self.max_file_bytes:
             raise InvalidImageError("Файл пуст или превышает ограничение размера.")
         try:
@@ -45,8 +47,12 @@ class ImageInspector:
 
             with self._open(content) as source:
                 orientation = source.getexif().get(274, 1)
+                if sample_size is not None:
+                    source.draft("RGB", (sample_size, sample_size))
                 oriented = ImageOps.exif_transpose(source)
-                info = ImageInfo(source_format, source.size, oriented.size, orientation)
+                if sample_size is not None:
+                    oriented.thumbnail((sample_size, sample_size), Image.Resampling.BOX)
+                info = ImageInfo(source_format, (width, height), oriented.size, orientation)
                 return oriented, info
         except (Image.DecompressionBombError, Image.DecompressionBombWarning):
             raise InvalidImageError("Изображение превышает ограничение числа пикселей.") from None

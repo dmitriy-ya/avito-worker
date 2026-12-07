@@ -1,8 +1,8 @@
-"""Build a manifest of square photo derivatives from an immutable item snapshot."""
+"""Build a manifest of photo derivatives from an immutable item snapshot."""
 
 import asyncio
 import hashlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -12,6 +12,8 @@ from pydantic import BaseModel
 
 from avito_worker.application.pipeline import StageInput
 from avito_worker.domain.errors import MissingRequiredDataError
+from avito_worker.domain.models import Photo
+from avito_worker.domain.photo_tone import ToneProfile, reference_tone
 
 
 @dataclass(frozen=True)
@@ -45,19 +47,55 @@ def _derivative_name(jpeg: bytes, source_sha256: str) -> str:
     return f"{source_sha256[:16]}-{output_hash}.jpg"
 
 
+async def _verified_original(artifacts: PhotoStageArtifacts, photo: Photo) -> bytes:
+    original = await artifacts.read(photo.original_path)
+    if hashlib.sha256(original).hexdigest() != photo.sha256:
+        raise ValueError("Original checksum mismatch")
+    return original
+
+
 async def process_photos(
     stage_input: StageInput, artifacts: PhotoStageArtifacts,
-    render: Callable[[bytes, dict], tuple[RenderedPhoto, RenderedPhoto]],
+    render: Callable[
+        [bytes, dict, ToneProfile | None, bytes | None], tuple[RenderedPhoto, RenderedPhoto],
+    ],
+    measure: Callable[[bytes, dict, bytes | None], ToneProfile],
+    resolve_mask: Callable[[UUID, Photo, bytes], Awaitable[Path | None]],
 ) -> dict:
     item = stage_input.item
     if not item.photos:
         raise MissingRequiredDataError("No source photos")
+    parameters = stage_input.parameters.copy()
+    tone_ids = set(parameters.pop("tone_photo_ids", []))
+    mask_provider = parameters.pop("mask_provider", None)
+    tone_photos = [photo for photo in item.photos if not tone_ids or str(photo.id) in tone_ids]
+    masks = {}
+    if mask_provider and parameters.get("subject_background") is not None:
+        for photo in tone_photos:
+            original = await _verified_original(artifacts, photo)
+            path = await resolve_mask(item.id, photo, original)
+            if path is not None:
+                masks[photo.id] = path
+
+    async def read_mask(photo: Photo) -> bytes | None:
+        path = masks.get(photo.id)
+        return await artifacts.read(path) if path is not None else None
+
+    reference = None
+    if len(tone_photos) > 1 and parameters.get("auto_tone"):
+        samples = []
+        for photo in tone_photos:
+            original = await _verified_original(artifacts, photo)
+            samples.append(
+                await asyncio.to_thread(measure, original, parameters, await read_mask(photo))
+            )
+        reference = reference_tone(samples)
     derivatives = []
     for photo in item.photos:
-        original = await artifacts.read(photo.original_path)
-        if hashlib.sha256(original).hexdigest() != photo.sha256:
-            raise ValueError("Original checksum mismatch")
-        processed, preview = await asyncio.to_thread(render, original, stage_input.parameters)
+        original = await _verified_original(artifacts, photo)
+        processed, preview = await asyncio.to_thread(
+            render, original, parameters, reference, await read_mask(photo),
+        )
         processed_path = await artifacts.write_processed(
             item.id, _derivative_name(processed.jpeg, photo.sha256), processed.jpeg,
         )

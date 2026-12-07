@@ -123,3 +123,80 @@ def test_very_narrow_source_retains_at_least_one_pixel():
     assert result.transform.content_size == (1, 5)
     with exported(result) as image:
         assert image.getpixel((2, 2)) == pytest.approx((30, 60, 90), abs=4)
+
+
+@pytest.mark.parametrize("portrait", [False, True])
+def test_auto_crop_follows_off_center_subject_and_keeps_defect(portrait):
+    background = (183, 166, 152)
+    defect = (210, 40, 40)
+    source = Image.new("RGB", (240, 120), background)
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((166, 21, 239, 93), fill=(37, 68, 96))
+    draw.rectangle((229, 70, 235, 76), fill=defect)
+    if portrait:
+        source = source.transpose(Image.Transpose.TRANSPOSE)
+    result = build_image_processor().process(
+        encoded(source), ImageOptions(size=120, framing="auto"),
+    )
+    assert result.transform.crop_box == ((0, 120, 120, 240) if portrait else (120, 0, 240, 120))
+    assert result.transform.offset == (0, 0)
+    with exported(result) as image:
+        assert image.size == (120, 120)
+        assert image.getpixel((73, 112) if portrait else (112, 73)) == pytest.approx(defect, abs=5)
+        assert image.getpixel((0, 0)) == pytest.approx(background, abs=4)
+
+
+@pytest.mark.parametrize("scenario", ["long_item", "clutter", "small_mark"])
+def test_auto_crops_even_with_clutter_or_long_subject(scenario):
+    source = Image.new("RGB", (240, 120), (176, 163, 152))
+    draw = ImageDraw.Draw(source)
+    if scenario == "long_item":
+        draw.rectangle((24, 25, 218, 91), fill=(40, 70, 90))
+    elif scenario == "clutter":
+        draw.rectangle((120, 0, 239, 59), fill=(180, 90, 38))
+        draw.rectangle((0, 60, 119, 119), fill=(80, 90, 38))
+        draw.rectangle((120, 60, 239, 119), fill=(80, 90, 138))
+    else:
+        draw.rectangle((170, 45, 181, 56), fill=(120, 40, 50))
+    result = build_image_processor().process(
+        encoded(source), ImageOptions(size=120, framing="auto"),
+    )
+    expected_offset = 61 if scenario == "long_item" else 60
+    assert result.transform.crop_box == (expected_offset, 0, expected_offset + 120, 120)
+    assert result.transform.offset == (0, 0)
+    with exported(result) as image:
+        assert image.size == (120, 120)
+        assert image.getpixel((0, 0)) == pytest.approx((176, 163, 152), abs=4)
+
+
+def test_auto_crop_uses_oriented_coordinates():
+    upright = Image.new("RGB", (120, 240), "#a3afb4")
+    ImageDraw.Draw(upright).rectangle((35, 155, 95, 217), fill="#1e3e55")
+    rotated = upright.transpose(Image.Transpose.ROTATE_90)
+    exif = Image.Exif()
+    exif[274] = 6
+    result = build_image_processor().process(
+        encoded(rotated, "JPEG", exif=exif), ImageOptions(size=120, framing="auto"),
+    )
+    assert result.transform.source.oriented_size == upright.size
+    left, top, right, bottom = result.transform.crop_box
+    assert (left, right) == (0, 120)
+    assert top < 155 < 217 < bottom
+    with exported(result) as image:
+        assert image.size == (120, 120)
+        assert not image.getexif()
+
+
+@pytest.mark.parametrize(("base", "direction"), [(76, 1), (216, -1)])
+def test_auto_crop_exports_visible_bounded_tone_correction(base, direction):
+    source = Image.new("RGB", (160, 100), (base, base, base))
+    ImageDraw.Draw(source).rectangle((42, 27, 105, 78), fill=(base - 25,) * 3)
+    original = encoded(source)
+    processor = build_image_processor()
+    plain = processor.process(original, ImageOptions(size=100, framing="auto"))
+    corrected = processor.process(original, ImageOptions(size=100, framing="auto", auto_tone=True))
+    assert plain.transform.crop_box == corrected.transform.crop_box
+    assert (corrected.transform.applied_brightness - 100) * direction > 0
+    assert 102 <= corrected.transform.applied_contrast <= 108
+    with exported(plain) as first, exported(corrected) as second:
+        assert (second.getpixel((20, 10))[0] - first.getpixel((20, 10))[0]) * direction >= 4

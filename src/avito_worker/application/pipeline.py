@@ -10,7 +10,11 @@ from uuid import UUID, uuid4
 
 from avito_worker.application.dependencies import DEPENDENCIES, item_inputs
 from avito_worker.application.ports import ArtifactStore, ItemRepository, StageRepository
-from avito_worker.domain.errors import FeatureNotImplementedError, MissingRequiredDataError
+from avito_worker.domain.errors import (
+    FeatureNotImplementedError,
+    MissingRequiredDataError,
+    StaleRevisionError,
+)
 from avito_worker.domain.models import Item, StageName, StageRun
 
 
@@ -42,12 +46,14 @@ class Pipeline:
 
     async def run_stage(
         self, item_id: UUID, stage: StageName, *, force: bool = False,
-        parameters: Mapping | None = None,
+        parameters: Mapping | None = None, expected_revision: int | None = None,
     ) -> StageRun:
         implementation = self.stages.get(stage)
         if implementation is None:
             raise FeatureNotImplementedError(f"Stage {stage} is not configured")
         item = await self.repository.get(item_id)
+        if expected_revision is not None and item.revision != expected_revision:
+            raise StaleRevisionError("Stage started for a different item revision")
         current = await self.repository.current_runs(item_id)
         dependencies = {dep: current[dep] for dep in DEPENDENCIES[stage] if dep in current}
         dependency_ids = {

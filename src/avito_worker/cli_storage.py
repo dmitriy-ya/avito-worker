@@ -6,10 +6,14 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from avito_worker.adapters.images.photoroom import build_segmentation
+from avito_worker.adapters.images.pillow_processor import build_image_processor
+from avito_worker.adapters.images.service import PhotoStageService
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import open_database
 from avito_worker.application.pipeline import Pipeline, Stage, StageInput
 from avito_worker.config import Settings
+from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Item, StageName
 
 
@@ -57,13 +61,35 @@ def run_storage(args: argparse.Namespace, settings: Settings) -> int:
                 item = await database.get(args.item_id)
             print(item.model_dump_json(indent=2))
             return 0
-        if not args.fake:
-            print("No production stage is wired yet. Use --fake only for an explicit demo.")
-            return 2
         name = StageName(args.name)
+        store = FileArtifactStore(settings.data_dir)
+        if not args.fake:
+            if name != StageName.PHOTOS:
+                print("This stage is unavailable through the CLI.")
+                return 2
+            item = await database.get(args.item_id)
+            if not item.photos:
+                print("The item has no photos to process.")
+                return 2
+            processor = build_image_processor(
+                max_file_bytes=settings.max_photo_file_bytes,
+                max_pixels=settings.max_photo_pixels,
+            )
+            try:
+                photos = PhotoStageService(
+                    database, store, processor, segmenter=build_segmentation(settings),
+                )
+                prepared = await photos.apply(
+                    item, force=args.force,
+                )
+            except (RuntimeError, StaleRevisionError):
+                print("Photo processing did not finish. Check the original files and try again.")
+                return 1
+            print(prepared.model_dump_json(indent=2))
+            return 0
         pipeline = Pipeline(
             database,
-            FileArtifactStore(settings.data_dir),
+            store,
             {name: Stage("fake-demo-v1", fake_stage)},
         )
         result = await pipeline.run_stage(args.item_id, name, force=args.force)
