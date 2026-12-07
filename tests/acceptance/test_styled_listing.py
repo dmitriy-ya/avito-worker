@@ -67,8 +67,10 @@ async def test_style_and_search_run_together_and_resume_from_saved_result(telegr
     assert {StageName.STYLED_COPY, StageName.COMPARABLES, StageName.PRICING} <= runs.keys()
     await dispatcher.emit_shutdown()
 
-    dispatcher, _ = restart(vision=vision, market_search=market, stylist=stylist)
+    dispatcher, db = restart(vision=vision, market_search=market, stylist=stylist)
+    session.outbound.clear()
     await dispatcher.feed_update(bot, message(7, 104, text=f"/listing {item_id}"))
+    assert (await wait_for(session, "Введите цену")).text == price
     await dispatcher.feed_update(bot, message(
         8, 105, text="2190", reply_to_message=quoted(text=price),
     ))
@@ -78,4 +80,17 @@ async def test_style_and_search_run_together_and_resume_from_saved_result(telegr
     )
     stylist.compose.assert_awaited_once()
     market.search.assert_awaited_once()
+    with db.transaction(write=False) as con:
+        row = con.execute(
+            "SELECT original_text, final_text, lifecycle_phase, prompt_version FROM announcements "
+            "WHERE id = ?", (str(item_id),),
+        ).fetchone()
+        assert row["original_text"] == "Куртка с передней застёжкой."
+        assert row["final_text"].startswith("Передняя застёжка.")
+        assert row["lifecycle_phase"] == "ready"
+        assert row["prompt_version"].startswith("style-B:")
+        assert con.execute(
+            "SELECT processing_status FROM announcement_photos WHERE item_id = ?",
+            (str(item_id),),
+        ).fetchone()[0] == "processed"
     await dispatcher.emit_shutdown()

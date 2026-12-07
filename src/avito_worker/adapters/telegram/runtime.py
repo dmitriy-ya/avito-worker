@@ -142,6 +142,20 @@ async def run(settings: Settings) -> None:
         acquire_locks(stack, settings)
         logger.info("bot_starting", extra={"ai_mode": settings.ai_mode})
         database = await asyncio.to_thread(open_database, settings.data_dir / "app.sqlite3")
+        await database.save_owner_preferences(settings.telegram_owner_id, {
+            "timezone": settings.timezone,
+            "reminder_interval_minutes": settings.reminder_interval_minutes,
+            "reminder_hours": settings.reminder_hours,
+            "quiet_hours": [settings.quiet_start_hour, settings.quiet_end_hour],
+            "planning_days": settings.planning_days,
+            "daily_listing_limit": settings.daily_listing_limit,
+            "photo_background_mode": settings.background_mode,
+            "max_photo_pixels": settings.max_photo_pixels,
+            "ai_mode": settings.ai_mode,
+            "style_variant": settings.style_variant,
+            "rank_comparables": settings.ai_rank_analogs,
+            "pricing_strategy": "market",
+        })
         store = build_artifact_store(settings.data_dir)
         processor = build_image_inspector(
             max_file_bytes=settings.max_photo_file_bytes,

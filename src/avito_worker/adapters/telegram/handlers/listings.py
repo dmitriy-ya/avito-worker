@@ -366,7 +366,7 @@ def register(
             item_id, field = UUID(key), FactField(raw_field.casefold())
         except ValueError:
             await message.answer(
-                "Укажите ID, поле size или condition и новый ответ.\n"
+                "Укажите ID, поле size, condition, type, brand, color или material и новый ответ.\n"
                 "Например: /correct <ID вещи> size M",
             )
             return

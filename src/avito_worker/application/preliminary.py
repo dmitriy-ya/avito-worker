@@ -30,6 +30,8 @@ from avito_worker.domain.models import (
 )
 from avito_worker.domain.recognition import FactField, RecognitionError, RecognitionSnapshot
 
+_PRODUCT_FIELDS = {FactField.TYPE, FactField.BRAND, FactField.COLOR, FactField.MATERIAL}
+
 
 class ListingRepository(PipelineRepository, Protocol):
     async def get_batch(self, owner_id: int, item_id: UUID) -> Batch | None: ...
@@ -278,8 +280,8 @@ class PreliminaryListings:
         return await self._set_owner_fact(item, draft, field, answer, step=step)
 
     async def correct(self, item: Item, field: FactField, answer: str) -> Item:
-        if field not in {FactField.SIZE, FactField.CONDITION}:
-            raise ValueError("Можно исправить размер или состояние.")
+        if field not in _PRODUCT_FIELDS | {FactField.SIZE, FactField.CONDITION}:
+            raise ValueError("Доступные поля: size, condition, type, brand, color, material.")
         if item.status == ItemStatus.NEEDS_INPUT:
             item = await self.resume_legacy(item)
         draft = await self.repo.get_preliminary_draft(item)
@@ -303,11 +305,15 @@ class PreliminaryListings:
         if item.facts.get(field) == fact and draft.detail_step == step:
             return item
         facts = item.facts | {field: fact}
-        main = draft.main_text
+        title, main, tail = draft.title, draft.main_text, draft.search_tail
+        if field in _PRODUCT_FIELDS and item.facts.get(field) != fact:
+            title, main = _factual_copy(facts)
+            tail = ""
         return await self._update_draft(
-            item, draft, facts=facts, main=main, price=None, detail_step=step,
+            item, draft, facts=facts, title=title, main=main,
+            search_tail=tail, price=None, detail_step=step,
             style_version=draft.style_version if item.facts.get(field) == fact else None,
-            description=listing_description(main, facts, draft.search_tail),
+            description=listing_description(main, facts, tail),
         )
 
     async def _save(
@@ -324,20 +330,23 @@ class PreliminaryListings:
         return updated
 
 
-def _make_draft(item: Item, snapshot: RecognitionSnapshot | None) -> PreliminaryDraft:
+def _factual_copy(facts: dict[str, Fact]) -> tuple[str, str]:
     def value(field: FactField) -> str | None:
-        fact = item.facts.get(field)
+        fact = facts.get(field)
         return fact.value if fact else None
 
-    item_type = value(FactField.TYPE)
-    title = item_type or "Вещь с фото"
-    main = snapshot.main if snapshot else ""
-    if not main:
-        main = "\n".join(
-            f"{label} — {detail}"
-            for field, label in ((FactField.BRAND, "Бренд"), (FactField.MATERIAL, "Состав"))
-            if (detail := value(field))
-        ) or title
+    title = value(FactField.TYPE) or "Вещь с фото"
+    labels = ((FactField.BRAND, "Бренд"), (FactField.COLOR, "Цвет"), (FactField.MATERIAL, "Состав"))
+    main = "\n".join(
+        f"{label} — {detail}" for field, label in labels if (detail := value(field))
+    )
+    return title, main or title
+
+
+def _make_draft(item: Item, snapshot: RecognitionSnapshot | None) -> PreliminaryDraft:
+    title, main = _factual_copy(item.facts)
+    if snapshot and snapshot.main:
+        main = snapshot.main
     excluded = set(snapshot.excluded_photo_ids) if snapshot else set()
     return PreliminaryDraft(
         item_id=item.id, item_revision=item.revision, title=title,

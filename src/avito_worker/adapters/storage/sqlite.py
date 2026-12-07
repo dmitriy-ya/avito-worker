@@ -158,6 +158,18 @@ class Database:
 
         return await asyncio.to_thread(query)
 
+    async def save_owner_preferences(self, owner_id: int, parameters: dict[str, object]) -> None:
+        def save() -> None:
+            with self.transaction() as con:
+                con.executemany(
+                    "INSERT INTO settings (owner_id, name, value) VALUES (?, ?, ?) "
+                    "ON CONFLICT(owner_id, name) DO UPDATE SET value = excluded.value",
+                    [(owner_id, name, json.dumps(value, allow_nan=False))
+                     for name, value in parameters.items()],
+                )
+
+        await asyncio.to_thread(save)
+
     async def latest_item_with_photos(self, owner_id: int) -> Item | None:
         def query() -> Item | None:
             with self.transaction(write=False) as connection:
