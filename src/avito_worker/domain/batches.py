@@ -59,6 +59,8 @@ class PreliminaryDraft(Contract):
     photo_ids: list[UUID]
     price: Decimal | None = Field(default=None, gt=0)
     main: str | None = None
+    style_version: str | None = None
+    search_tail: str = ""
     detail_step: Literal["size", "condition", "price"] | None = None
 
     @property
@@ -88,3 +90,20 @@ class ListingCopy(BaseModel):
         if not normalized or not normalized.isprintable():
             raise ValueError("Expected printable copy")
         return normalized
+
+
+class StyledListingCopy(ListingCopy):
+    audience: str = Field(max_length=140)
+    matches: str = Field(max_length=140)
+    similar_to: str = Field(max_length=140)
+
+    def search_tail(self) -> str:
+        return " ".join(
+            f"{prefix} {normalized.rstrip('.')}."
+            for prefix, value in (
+                ("Подойдет любителям стилей", self.audience),
+                ("Сочетается с", self.matches),
+                ("Похоже на", self.similar_to),
+            )
+            if (normalized := " ".join(value.split()))
+        )

@@ -30,6 +30,7 @@ class StageName(StrEnum):
     QUESTIONS = "questions"
     COMPARABLES = "comparables"
     PRICING = "pricing"
+    STYLED_COPY = "styled_copy"
     DESCRIPTION = "description"
     EXPORT = "export"
 

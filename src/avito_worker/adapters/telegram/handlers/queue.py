@@ -12,6 +12,7 @@ from aiohttp import ClientError
 
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.telegram.handlers.photos import send_photo_files
+from avito_worker.application.preliminary import listing_with_price
 from avito_worker.application.queue import QueueRepository
 from avito_worker.domain.errors import StaleRevisionError
 
@@ -104,7 +105,7 @@ def register(
                 draft, paths = await queue_repo.queued_package(callback.from_user.id, queue_id)
                 await send_photo_files(message, store, paths)
                 await message.answer(
-                    f"{draft.title}\n{draft.description}\nЦена: {draft.price:f} ₽",
+                    f"{draft.title}\n{listing_with_price(draft.description, draft.price)}",
                     reply_markup=InlineKeyboardMarkup(
                         inline_keyboard=[[_published_button(queue_id), _remove_button(queue_id)]],
                     ),

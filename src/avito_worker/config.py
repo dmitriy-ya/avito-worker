@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     max_photo_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
     max_photo_pixels: int = Field(default=25_000_000, ge=1, le=50_000_000)
     optional_questions: bool = True
+    style_variant: Literal["A", "B", "C"] = "B"
+    ai_rank_analogs: bool = True
     planning_days: int = Field(default=7, ge=1, le=31)
     daily_listing_limit: int = Field(default=3, ge=1)
     reminder_hours: list[int] = Field(default_factory=lambda: [12, 18])

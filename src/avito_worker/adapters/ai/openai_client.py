@@ -5,10 +5,11 @@ import base64
 import json
 import logging
 from collections.abc import Callable
+from decimal import Decimal
 from hashlib import sha256
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from avito_worker.adapters.ai.vision_inputs import (
     GROUPING_INSTRUCTIONS,
@@ -20,11 +21,23 @@ from avito_worker.adapters.ai.vision_inputs import (
 )
 from avito_worker.adapters.images.pillow_processor import PillowImageProcessor
 from avito_worker.application.api_usage import UsageMeter
-from avito_worker.domain.batches import GroupingProposal, ListingCopy
-from avito_worker.domain.models import Photo
+from avito_worker.application.style import prompt, style_instructions
+from avito_worker.domain.batches import GroupingProposal, ListingCopy, StyledListingCopy
+from avito_worker.domain.models import Comparable, Item, Photo
 from avito_worker.domain.recognition import RecognitionError, RecognitionResult
 
 LOGGER = logging.getLogger(__name__)
+
+
+class ComparableScore(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(ge=1)
+    score: int = Field(ge=0, le=100)
+
+
+class ComparableScores(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scores: list[ComparableScore]
 
 
 def prompt_fingerprint(instructions: str) -> str:
@@ -100,12 +113,42 @@ class OpenAIRecognizer:
         data = {"current": copy.model_dump(), "owner_feedback": feedback, "allowed_facts": facts}
         return await self._request(
             [{"type": "input_text", "text": json.dumps(data, ensure_ascii=False)}],
-            "Revise just the Russian listing title and short main paragraph using owner feedback. "
-            "Do not add claims based on the feedback or invent facts. Use only allowed facts and "
-            "already visible details in the current text. Omit size, condition, defects, price, "
-            "keywords, contact details, and selling terms; these are handled separately.",
+            prompt("revision"),
             ListingCopy, "listing_revision", lambda result: None,
         )
+
+    async def compose(
+        self, copy: ListingCopy, facts: dict[str, str], examples: tuple[str, ...], variant: str,
+    ) -> StyledListingCopy:
+        data = {"current": copy.model_dump(), "facts": facts, "style_examples": examples}
+        return await self._request(
+            [{"type": "input_text", "text": json.dumps(data, ensure_ascii=False)}],
+            style_instructions(variant), StyledListingCopy, "styled_copy", lambda result: None,
+        )
+
+    async def rank(self, item: Item, offers: list[Comparable]) -> list[Comparable]:
+        candidates = offers[:12]
+        data = {
+            "facts": {key: fact.value for key, fact in item.facts.items()
+                      if key in {"brand", "type", "category", "condition"} and fact.value},
+            "offers": [{"index": n, "title": offer.title, "condition": offer.condition}
+                       for n, offer in enumerate(candidates, 1)],
+        }
+
+        def validate(result: ComparableScores) -> None:
+            expected = list(range(1, len(candidates) + 1))
+            if sorted(score.index for score in result.scores) != expected:
+                raise ValueError("Invalid comparable indices")
+
+        result = await self._request(
+            [{"type": "input_text", "text": json.dumps(data, ensure_ascii=False)}],
+            prompt("relevance"), ComparableScores, "comparable_relevance", validate,
+        )
+        scores = {entry.index: Decimal(entry.score) / 100 for entry in result.scores}
+        return [
+            offer.model_copy(update={"relevance": scores[n]})
+            for n, offer in enumerate(candidates, 1)
+        ] + offers[12:]
 
     async def _request[Result: BaseModel](
         self, images: list[dict], instructions: str, result_type: type[Result], name: str,

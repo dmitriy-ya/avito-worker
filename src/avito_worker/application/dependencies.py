@@ -8,8 +8,9 @@ DEPENDENCIES = {
     StageName.QUESTIONS: (StageName.RECOGNITION,),
     StageName.COMPARABLES: (StageName.QUESTIONS,),
     StageName.PRICING: (StageName.COMPARABLES,),
+    StageName.STYLED_COPY: (StageName.QUESTIONS,),
     StageName.DESCRIPTION: (StageName.QUESTIONS, StageName.PRICING),
-    StageName.EXPORT: (StageName.DESCRIPTION, StageName.PHOTOS),
+    StageName.EXPORT: (StageName.DESCRIPTION, StageName.STYLED_COPY, StageName.PHOTOS),
 }
 
 

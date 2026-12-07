@@ -32,9 +32,10 @@ from avito_worker.adapters.telegram.handlers import batches, intake, listings, p
 from avito_worker.application.api_usage import UsageMeter
 from avito_worker.application.batches import BatchGrouper, BatchService
 from avito_worker.application.intake import IncomingPhotoError, IntakeService
-from avito_worker.application.ports import ListingEditor, MarketSearch, Recognizer
+from avito_worker.application.ports import ListingEditor, MarketSearch, Recognizer, StyledCopyWriter
 from avito_worker.application.preliminary import PreliminaryListings
 from avito_worker.application.queue import QueuePolicy
+from avito_worker.application.style import load_corpus
 from avito_worker.config import Settings
 from avito_worker.domain.batches import MAX_BATCH_PHOTOS, Batch
 from avito_worker.domain.models import Item
@@ -57,6 +58,7 @@ def build_dispatcher(
     vision: Vision | None = None,
     market_search: MarketSearch | None = None,
     editor: ListingEditor | None = None,
+    stylist: StyledCopyWriter | None = None,
 ) -> Dispatcher:
     def inspect_format(content: bytes) -> str:
         try:
@@ -77,11 +79,16 @@ def build_dispatcher(
         max_file_bytes=settings.max_photo_file_bytes,
     )
     batch_service = BatchService(db, store, vision)
-    if editor is None and isinstance(vision, OpenAIRecognizer):
-        editor = vision
+    cloud_vision = vision if isinstance(vision, OpenAIRecognizer) else None
+    if editor is None:
+        editor = cloud_vision
+    if stylist is None:
+        stylist = cloud_vision
+    examples = load_corpus(settings.data_dir / "style").train if stylist else ()
     preliminary = PreliminaryListings(
         db, store, vision, recognition_version=vision.version if vision else "unconfigured",
-        editor=editor,
+        editor=editor, stylist=stylist, examples=examples,
+        style_variant=settings.style_variant,
     )
     photo_router, show_previews, prepare_photos = photos.configure_photo_router(
         settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
@@ -118,6 +125,7 @@ def build_dispatcher(
     listings.register(
         router, listing_messages,
         market_search or build_search_provider(settings, UsageMeter(db.record_api_usage)),
+        ranker=cloud_vision if settings.ai_rank_analogs else None,
     )
     queue.register(router, db, store, listing_messages.policy.timezone)
     dispatcher.include_router(router)

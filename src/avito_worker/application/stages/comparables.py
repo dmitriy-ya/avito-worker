@@ -5,9 +5,11 @@ from datetime import UTC, datetime
 from pydantic import TypeAdapter
 
 from avito_worker.application.pipeline import Pipeline, Stage, StageInput
-from avito_worker.application.ports import MarketSearch
+from avito_worker.application.ports import ComparableRanker, MarketSearch
 from avito_worker.application.preliminary import ListingArtifacts, ListingRepository
+from avito_worker.application.style import fingerprint, prompt
 from avito_worker.domain.models import Comparable, Item, ItemStatus, StageName
+from avito_worker.domain.recognition import RecognitionError
 
 _OFFERS = TypeAdapter(list[Comparable])
 
@@ -15,15 +17,25 @@ _OFFERS = TypeAdapter(list[Comparable])
 class ComparableSearch:
     def __init__(
         self, repository: ListingRepository, artifacts: ListingArtifacts, provider: MarketSearch,
+        ranker: ComparableRanker | None = None,
     ) -> None:
         self.artifacts = artifacts
         self.repository = repository
 
         async def collect(inputs: StageInput) -> list[dict]:
-            return _OFFERS.dump_python(await provider.search(inputs.item), mode="json")
+            offers = await provider.search(inputs.item)
+            if ranker is not None and len(offers) >= 3:
+                try:
+                    offers = await ranker.rank(inputs.item, offers)
+                except RecognitionError:
+                    pass
+            return _OFFERS.dump_python(offers, mode="json")
 
+        version = provider.version
+        if ranker:
+            version += f":rank:{ranker.version}:{fingerprint(prompt('relevance'))}"
         self.pipeline = Pipeline(repository, artifacts, {
-            StageName.COMPARABLES: Stage(provider.version, collect),
+            StageName.COMPARABLES: Stage(version, collect),
         })
 
     async def find(self, item: Item) -> list[Comparable]:

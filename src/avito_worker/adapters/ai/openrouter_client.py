@@ -14,6 +14,7 @@ from avito_worker.adapters.ai.vision_inputs import (
 )
 from avito_worker.adapters.images.pillow_processor import PillowImageProcessor
 from avito_worker.application.api_usage import UsageMeter
+from avito_worker.application.style import fingerprint, prompt
 from avito_worker.domain.batches import GroupingProposal, GroupingWithExclusions
 from avito_worker.domain.models import Photo
 from avito_worker.domain.recognition import ListingRecognition, RecognitionError
@@ -30,33 +31,21 @@ class OpenRouterVision(OpenAIRecognizer):
             client, model=model, originals=originals, max_photos=max_photos, attempts=1,
             processor=processor, timeout_seconds=60, sanitize_inputs=True, meter=meter,
         )
-        self.version = f"openrouter:listing-analysis-v1:{model}"
-        self.grouping_version = f"openrouter:grouping-v1:{model}"
+        self.listing_instructions = INSTRUCTIONS + "\n\n" + prompt("preliminary_copy")
+        self.group_instructions = GROUPING_INSTRUCTIONS + "\n\n" + prompt("grouping_exclusions")
+        self.version = f"openrouter:{fingerprint(self.listing_instructions)}:{model}"
+        self.grouping_version = f"openrouter:{fingerprint(self.group_instructions)}:{model}"
 
     async def recognize(self, photos: list[Photo]) -> ListingRecognition:
         return await self._request(
-            await self._images(photos),
-            INSTRUCTIONS + (
-                " Also write main in Russian, one short paragraph about the visible item, "
-                "and provide 3 to 8 distinct Russian keywords for search. "
-                "Do not include size, condition, defects, price, sales claims, or contact details "
-                "in main or keywords. Never invent brands, fabric or features. If the evidence is "
-                "weak, use plain generic terms or leave main and keywords empty. "
-                "Put a supplied photo ID in excluded_photo_ids only if the image is clearly "
-                "unrelated and shows no part of the item, label, measurements or defects. "
-                "Never use excluded photos as evidence. Use an empty list when in doubt."
-            ),
+            await self._images(photos), self.listing_instructions,
             ListingRecognition, "listing_analysis", lambda result: result.validate_photos(photos),
         )
 
     async def group(self, photos: list[Photo]) -> GroupingProposal:
         return await self._request(
             await self._images(photos, grouping=True),
-            GROUPING_INSTRUCTIONS + (
-                " Use excluded only for unrelated images with clearly no sale item or relevant "
-                "detail. Never exclude a label, close-up or defect that may belong to a sale item; "
-                "use unassigned when uncertain. Count excluded images in the exact partition."
-            ),
+            self.group_instructions,
             GroupingWithExclusions, "photo_groups",
             lambda result: result.validate_partition(len(photos)),
         )

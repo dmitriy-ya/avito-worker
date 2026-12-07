@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
-from avito_worker.domain.batches import ListingCopy
+from avito_worker.domain.batches import ListingCopy, StyledListingCopy
 from avito_worker.domain.models import Comparable, Draft, Item, Photo, StageName, StageRun
 from avito_worker.domain.recognition import RecognitionResult
 
@@ -52,6 +52,20 @@ class ListingEditor(Protocol):
     async def rewrite(
         self, copy: ListingCopy, feedback: str, facts: dict[str, str],
     ) -> ListingCopy: ...
+
+
+class StyledCopyWriter(Protocol):
+    version: str
+
+    async def compose(
+        self, copy: ListingCopy, facts: dict[str, str], examples: tuple[str, ...], variant: str,
+    ) -> StyledListingCopy: ...
+
+
+class ComparableRanker(Protocol):
+    version: str
+
+    async def rank(self, item: Item, offers: list[Comparable]) -> list[Comparable]: ...
 
 
 class ArtifactStore(Protocol):

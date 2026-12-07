@@ -9,12 +9,15 @@ from avito_worker.domain.models import Comparable, PriceProposal, SaleCosts
 
 def estimate_price(comparables: list[Comparable], costs: SaleCosts | None = None) -> PriceProposal:
     minimum = costs.minimum if costs else None
+    has_scores = any(offer.relevance is not None for offer in comparables)
     comparable_urls = {}
     for offer in comparables:
         url = urlsplit(offer.url)
         if url.scheme != "https" or not url.hostname:
             continue
         if offer.currency != "RUB" or offer.price_kind != "asking":
+            continue
+        if has_scores and (offer.relevance is None or offer.relevance < Decimal("0.6")):
             continue
         key = (url.hostname.lower(), url.path.rstrip("/"))
         comparable_urls.setdefault(key, offer)

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+from pathlib import Path
 
 from aiogram.exceptions import TelegramAPIError
 from pydantic import ValidationError
@@ -30,11 +31,34 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("runtime-check", help="Offline lifecycle and single-instance check")
     check.add_argument("--seconds", type=float, default=None)
     sub.add_parser("bot", help="Start Telegram polling (requires configured credentials)")
+    style_check = sub.add_parser(
+        "style-check", help="Count usable training and held-out examples offline",
+    )
+    style_check.add_argument("--references", action="store_true", help="List reference numbers")
+    style_eval = sub.add_parser("style-evaluate", help="Prepare or explicitly run comparison A/B/C")
+    style_eval.add_argument("cases", type=Path)
+    style_eval.add_argument("--live", action="store_true", help="Call the configured paid API")
     sub.add_parser("setup-owner", help="Pair your own private Telegram chat (uses network)")
     add_storage_commands(sub)
     args = parser.parse_args(argv)
     try:
         settings = Settings(_env_file=args.env_file)
+        if args.command == "style-check":
+            from avito_worker.application.style import load_corpus
+
+            corpus = load_corpus(settings.data_dir / "style")
+            report = {
+                "training_examples": len(corpus.train), "held_out_examples": len(corpus.holdout),
+                "variant": settings.style_variant,
+            }
+            if args.references:
+                report["references"] = dict(enumerate(corpus.holdout_files, 1))
+            print(json.dumps(report, ensure_ascii=False))
+            return 0
+        if args.command == "style-evaluate":
+            from avito_worker.style_cli import run_style_evaluation
+
+            return run_style_evaluation(settings, args.cases, args.live)
         if args.command in (None, "doctor"):
             report, code = doctor(settings)
             if getattr(args, "telegram", False):

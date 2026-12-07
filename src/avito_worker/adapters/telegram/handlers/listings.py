@@ -21,8 +21,8 @@ from aiogram.types import (
 from aiohttp import ClientError
 
 from avito_worker.application.manual_market import ManualMarket, parse_costs, parse_quotes
-from avito_worker.application.ports import MarketSearch
-from avito_worker.application.preliminary import PreliminaryListings
+from avito_worker.application.ports import ComparableRanker, MarketSearch
+from avito_worker.application.preliminary import PreliminaryListings, listing_with_price
 from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.stages.comparables import ComparableSearch
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
@@ -76,16 +76,33 @@ class ListingMessages:
         self.search: ComparableSearch | None = None
 
     async def ask_price(self, message: Message, item: Item, heading: str) -> None:
-        try:
-            proposal = await self.market.current_price(item)
-            if proposal is None and self.search is not None:
+        async def recommend():
+            try:
+                cached = await self.market.current_price(item)
+                if cached is not None or self.search is None:
+                    return cached
                 offers = await self.search.find(item)
-                proposal = await self.market.price(item, offers)
+                return await self.market.price(item, offers)
+            except StaleRevisionError:
+                raise
+            except (RuntimeError, ValueError, OSError):
+                return None
+
+        async def prepare_copy():
+            try:
+                return await self.service.prepare_styled_copy(item)
+            except StaleRevisionError:
+                raise
+            except (RuntimeError, ValueError, OSError):
+                return None
+
+        try:
+            proposal, copy = await asyncio.gather(recommend(), prepare_copy())
+            if copy is not None:
+                item = await self.service.save_styled_copy(item, copy)
         except StaleRevisionError:
             await message.answer(f"Карточка изменилась. Откройте /listing {item.id}")
             return
-        except (RuntimeError, ValueError, OSError):
-            proposal = None
         prompt = _PRICE_PROMPT
         if proposal and proposal.recommended is not None:
             prompt = f"{prompt} (рекомендуемая - {proposal.recommended:f} ₽)"
@@ -118,10 +135,9 @@ class ListingMessages:
             )
             return
 
-        price = f"\nЦена: {draft.price:f} ₽" if draft.price is not None else ""
         ref = f"{item.id.hex}:{item.revision}"
         await message.answer(
-            f"{heading}{draft.title}\n{draft.description}{price}",
+            f"{heading}{draft.title}\n{listing_with_price(draft.description, draft.price)}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Уточнить", callback_data=f"{_ACTION_PREFIX}u:{ref}"),
                 InlineKeyboardButton(
@@ -141,6 +157,9 @@ class ListingMessages:
         ready: list[tuple[int | None, Item, list[str]]] = []
         for group, item in items:
             try:
+                original_ids = [photo.id for photo in item.photos]
+                if item.status == ItemStatus.PROCESSING and original_ids:
+                    item = await self.prepare_photos(item, original_ids)
                 current = await self.service.process(item)
                 draft = await self.service.repo.get_preliminary_draft(current)
                 if draft is None:
@@ -148,7 +167,12 @@ class ListingMessages:
                 if draft.detail_step:
                     await self.show(message, current, group)
                     continue
-                prepared = await self.prepare_photos(current, draft.photo_ids)
+                if original_ids == draft.photo_ids and all(
+                    photo.processed_path for photo in current.photos
+                ):
+                    prepared = current
+                else:
+                    prepared = await self.prepare_photos(current, draft.photo_ids)
                 by_id = {photo.id: photo.processed_path for photo in prepared.photos}
                 paths = [by_id.get(photo_id) for photo_id in draft.photo_ids]
                 if not all(paths):
@@ -214,10 +238,13 @@ class ListingMessages:
 
 def register(
     router: Router, messages: ListingMessages, provider: MarketSearch | None = None,
+    ranker: ComparableRanker | None = None,
 ) -> None:
     service = messages.service
     market = messages.market
-    search = ComparableSearch(service.repo, service.artifacts, provider) if provider else None
+    search = ComparableSearch(
+        service.repo, service.artifacts, provider, ranker,
+    ) if provider else None
     messages.search = search
     router.shutdown.register(messages.shutdown)
 
