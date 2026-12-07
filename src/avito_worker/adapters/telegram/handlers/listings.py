@@ -8,10 +8,12 @@ from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import ForceReply, Message
+from aiogram.types import ForceReply, LinkPreviewOptions, Message
 
 from avito_worker.application.manual_market import ManualMarket, parse_costs, parse_quotes
+from avito_worker.application.ports import MarketSearch
 from avito_worker.application.preliminary import PreliminaryListings, next_owner_field
+from avito_worker.application.stages.comparables import ComparableSearch
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
 from avito_worker.domain.recognition import FactField, RecognitionError
@@ -110,9 +112,12 @@ class ListingMessages:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def register(router: Router, messages: ListingMessages) -> None:
+def register(
+    router: Router, messages: ListingMessages, provider: MarketSearch | None = None,
+) -> None:
     service = messages.service
     market = ManualMarket(service.repo, service.artifacts)
+    search = ComparableSearch(service.repo, service.artifacts, provider) if provider else None
     router.shutdown.register(messages.shutdown)
 
     @router.message(F.text, Command("listing"))
@@ -187,7 +192,8 @@ def register(router: Router, messages: ListingMessages) -> None:
             item_id = UUID(lines[0].strip())
         except (ValueError, IndexError):
             await message.answer(
-                "Формат: /estimate <ID вещи>\nДалее по одному аналогу: цена HTTPS-ссылка.",
+                "Поиск аналогов: /estimate <ID вещи>\n"
+                "Для ручной оценки добавьте строки в формате «цена HTTPS-ссылка».",
             )
             return
         item = await service.find(message.chat.id, item_id)
@@ -199,7 +205,24 @@ def register(router: Router, messages: ListingMessages) -> None:
             costs = None
             if quote_lines and quote_lines[0].split()[0].casefold() == "расходы":
                 costs = parse_costs(quote_lines.pop(0))
-            offers = parse_quotes(quote_lines)
+            automatic = not quote_lines
+            if automatic:
+                if search is None:
+                    await message.answer(
+                        "Автопоиск аналогов не настроен. Добавьте к /estimate "
+                        "строки с ценами и ссылками или выберите цену через /price.",
+                    )
+                    return
+                try:
+                    offers = await search.find(item)
+                except (RuntimeError, OSError):
+                    await message.answer(
+                        "Поиск аналогов временно недоступен. Повторите /estimate, "
+                        "добавьте свои аналоги или укажите цену через /price.",
+                    )
+                    return
+            else:
+                offers = parse_quotes(quote_lines)
             proposal = await market.price(item, offers, costs)
         except StaleRevisionError:
             await message.answer(f"Карточка изменилась. Откройте /listing {item.id}")
@@ -222,10 +245,21 @@ def register(router: Router, messages: ListingMessages) -> None:
                 elif proposal.recommended is not None and minimum > proposal.recommended:
                     result.append("Рекомендованная цена ниже вашего минимума.")
             if proposal.recommended is None:
+                if automatic:
+                    result.append(
+                        f"В поисковых фрагментах найдено аналогов с ценой: {len(offers)}."
+                    )
                 result.append(f"Указать цену вручную: /price {item.id} <цена>")
             else:
                 result.append(f"Принять цену: /price {item.id} {proposal.recommended:f}")
-            await message.answer("\n".join(result))
+            if automatic and offers:
+                result.append("Цены из поисковой выдачи могут устареть. Проверьте объявления.")
+                included = set(proposal.evidence_urls)
+                examples = [offer for offer in offers if offer.url in included or not included]
+                result.extend(f"{offer.price:f} ₽ — {offer.url}" for offer in examples[:5])
+            await message.answer(
+                "\n".join(result), link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
 
     @router.message(F.text, F.reply_to_message.text.startswith(
         tuple(f"{prompt}\n" for prompt in _PROMPTS.values()),

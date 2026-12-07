@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     ollama_model: str = Field(default="gemma4:latest", min_length=1, pattern=r"^\S+$")
     background_mode: Literal["local", "photoroom"] = "local"
     photoroom_api_key: SecretStr | None = None
+    yandex_search_api_key: SecretStr | None = None
+    yandex_search_folder_id: str | None = None
     max_photo_files: int = Field(default=20, ge=1, le=50)
     max_photo_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
     max_photo_pixels: int = Field(default=25_000_000, ge=1, le=50_000_000)
@@ -44,7 +46,8 @@ class Settings(BaseSettings):
 
     @field_validator(
         "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model",
-        "openrouter_api_key", "photoroom_api_key", mode="before",
+        "openrouter_api_key", "photoroom_api_key", "yandex_search_api_key",
+        "yandex_search_folder_id", mode="before",
     )
     @classmethod
     def blank_to_none(cls, value: object) -> object:
@@ -107,3 +110,7 @@ class Settings(BaseSettings):
     def validate_background_provider(self) -> None:
         if self.background_mode == "photoroom" and not self.photoroom_api_key:
             raise ValueError("Photoroom requires AW_PHOTOROOM_API_KEY")
+
+    def validate_market_search(self) -> None:
+        if bool(self.yandex_search_api_key) != bool(self.yandex_search_folder_id):
+            raise ValueError("Set both AW_YANDEX_SEARCH_API_KEY and AW_YANDEX_SEARCH_FOLDER_ID")

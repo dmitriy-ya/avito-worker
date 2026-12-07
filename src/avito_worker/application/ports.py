@@ -36,6 +36,8 @@ class Recognizer(Protocol):
 
 
 class MarketSearch(Protocol):
+    version: str
+
     async def search(self, item: Item) -> list[Comparable]: ...
 
 

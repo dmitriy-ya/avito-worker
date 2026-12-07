@@ -41,5 +41,5 @@ def estimate_price(comparables: list[Comparable], costs: SaleCosts | None = None
         lower=prices[trim], recommended=median(prices).quantize(Decimal("0.01")),
         upper=prices[-1 - trim], evidence_urls=[offer.url for offer in selected],
         minimum_acceptable=minimum,
-        rationale=f"Медиана {len(prices)} цен из объявлений, которые выбрал владелец.",
+        rationale=f"Медиана {len(prices)} цен предложений по сопоставимым объявлениям.",
     )

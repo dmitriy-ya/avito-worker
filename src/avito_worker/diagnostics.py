@@ -50,6 +50,12 @@ def doctor(settings: Settings) -> tuple[dict, int]:
     except ValueError:
         checks["background_provider"] = "photoroom_missing_configuration"
         failed = True
+    checks["market_search"] = "configured_not_verified" if settings.yandex_search_api_key else "off"
+    try:
+        settings.validate_market_search()
+    except ValueError:
+        checks["market_search"] = "yandex_missing_configuration"
+        failed = True
     report["status"] = "error" if failed else "ok"
     return report, 1 if failed else 0
 

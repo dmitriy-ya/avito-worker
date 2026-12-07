@@ -125,9 +125,11 @@ def telegram(tmp_path):
     session = FakeTelegramSession()
     bot = Bot(f"{BOT}:fake-token", session=session)
 
-    def restart(active_settings=settings, *, vision=None):
+    def restart(active_settings=settings, *, vision=None, market_search=None):
         db = open_database(tmp_path / "app.sqlite3")
-        return build_dispatcher(active_settings, db, store, processor, vision=vision), db
+        return build_dispatcher(
+            active_settings, db, store, processor, vision=vision, market_search=market_search,
+        ), db
 
     return bot, session, store, restart
 

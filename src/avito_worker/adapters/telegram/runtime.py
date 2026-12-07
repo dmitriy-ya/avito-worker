@@ -21,6 +21,7 @@ from avito_worker.adapters.images.validation import (
     InvalidImageError,
     build_image_inspector,
 )
+from avito_worker.adapters.search.provider import build_search_provider
 from avito_worker.adapters.storage.files import FileArtifactStore, build_artifact_store
 from avito_worker.adapters.storage.sqlite import Database, open_database
 from avito_worker.adapters.telegram.access import build_owner_guard
@@ -28,7 +29,7 @@ from avito_worker.adapters.telegram.connectivity import verify_connection
 from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos
 from avito_worker.application.batches import BatchGrouper, BatchService
 from avito_worker.application.intake import IncomingPhotoError, IntakeService
-from avito_worker.application.ports import Recognizer
+from avito_worker.application.ports import MarketSearch, Recognizer
 from avito_worker.application.preliminary import PreliminaryListings
 from avito_worker.config import Settings
 from avito_worker.domain.batches import MAX_BATCH_PHOTOS, Batch
@@ -50,6 +51,7 @@ def build_dispatcher(
     *,
     on_finished: intake.FinishedHandler | None = None,
     vision: Vision | None = None,
+    market_search: MarketSearch | None = None,
 ) -> Dispatcher:
     def inspect_format(content: bytes) -> str:
         try:
@@ -97,7 +99,7 @@ def build_dispatcher(
         on_finished=on_finished or prepare_single,
         on_batch_finished=on_batch_finished,
     )
-    listings.register(router, listing_messages)
+    listings.register(router, listing_messages, market_search or build_search_provider(settings))
     dispatcher.include_router(router)
     dispatcher.include_router(photo_router)
     return dispatcher
@@ -107,6 +109,7 @@ async def run(settings: Settings) -> None:
     settings.validate_bot_credentials()
     settings.validate_ai_provider()
     settings.validate_background_provider()
+    settings.validate_market_search()
     with ExitStack() as stack:
         acquire_locks(stack, settings)
         database = await asyncio.to_thread(open_database, settings.data_dir / "app.sqlite3")
