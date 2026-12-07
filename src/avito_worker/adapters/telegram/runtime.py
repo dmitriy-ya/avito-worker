@@ -8,8 +8,12 @@ from typing import Protocol
 from aiogram import Bot, Dispatcher, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import Message
+from aiohttp import ClientSession, ClientTimeout
 
+from avito_worker.adapters.ai.ollama_client import OllamaRecognizer
 from avito_worker.adapters.ai.openai_client import build_client
+from avito_worker.adapters.ai.openrouter_client import build_openrouter
+from avito_worker.adapters.ai.vision_inputs import VisionImages
 from avito_worker.adapters.images.batch_sheet import render_batch_sheet
 from avito_worker.adapters.images.pillow_processor import build_image_processor
 from avito_worker.adapters.images.validation import (
@@ -70,6 +74,10 @@ def build_dispatcher(
         db, store, vision, recognition_version=vision.version if vision else "unconfigured",
     )
     listing_messages = listings.ListingMessages(preliminary)
+    photo_router, show_previews = photos.configure_photo_router(
+        settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
+    )
+    listing_messages.send_photos = show_previews
     preview_processor = build_image_processor(
         max_file_bytes=settings.max_photo_file_bytes,
         max_pixels=settings.max_photo_pixels,
@@ -77,10 +85,6 @@ def build_dispatcher(
 
     async def make_sheet(batch: Batch, item: Item) -> bytes:
         return await render_batch_sheet(batch, item, store, preview_processor)
-
-    photo_router, show_previews = photos.configure_photo_router(
-        settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
-    )
 
     async def prepare_single(message: Message, item: Item) -> None:
         prepared = await show_previews(message, item)
@@ -101,6 +105,8 @@ def build_dispatcher(
 
 async def run(settings: Settings) -> None:
     settings.validate_bot_credentials()
+    settings.validate_ai_provider()
+    settings.validate_background_provider()
     with ExitStack() as stack:
         acquire_locks(stack, settings)
         database = await asyncio.to_thread(open_database, settings.data_dir / "app.sqlite3")
@@ -110,19 +116,7 @@ async def run(settings: Settings) -> None:
             max_pixels=settings.max_photo_pixels,
         )
         async with AsyncExitStack() as async_stack:
-            vision = None
-            if settings.ai_mode == "live":
-                vision = build_client(
-                    api_key=settings.openai_api_key.get_secret_value(),
-                    model=settings.openai_model,
-                    originals=store,
-                    max_photos=max(MAX_BATCH_PHOTOS, settings.max_photo_files),
-                    processor=build_image_processor(
-                        max_file_bytes=settings.max_photo_file_bytes,
-                        max_pixels=settings.max_photo_pixels,
-                    ),
-                )
-                async_stack.push_async_callback(vision.close)
+            vision = await build_vision(settings, store, async_stack)
             dispatcher = build_dispatcher(settings, database, store, processor, vision=vision)
             bot = await async_stack.enter_async_context(Bot(
                 settings.telegram_bot_token.get_secret_value(),
@@ -134,3 +128,36 @@ async def run(settings: Settings) -> None:
                 await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
             finally:
                 logger.info("bot_stopped")
+
+
+async def build_vision(
+    settings: Settings, store: FileArtifactStore, stack: AsyncExitStack,
+) -> Vision | None:
+    settings.validate_ai_provider()
+    if settings.ai_mode == "stub":
+        return None
+    processor = build_image_processor(
+        max_file_bytes=settings.max_photo_file_bytes,
+        max_pixels=settings.max_photo_pixels,
+    )
+    max_photos = max(MAX_BATCH_PHOTOS, settings.max_photo_files)
+    if settings.ai_mode == "ollama":
+        client = await stack.enter_async_context(ClientSession(
+            timeout=ClientTimeout(total=90, connect=3), trust_env=False,
+        ))
+        return OllamaRecognizer(
+            client, model=settings.ollama_model,
+            images=VisionImages(store, processor, max_photos=max_photos, max_input_bytes=24 << 20),
+        )
+    if settings.ai_mode == "openrouter":
+        vision = build_openrouter(
+            api_key=settings.openrouter_api_key.get_secret_value(), model=settings.openrouter_model,
+            originals=store, max_photos=max_photos, processor=processor,
+        )
+    else:
+        vision = build_client(
+            api_key=settings.openai_api_key.get_secret_value(), model=settings.openai_model,
+            originals=store, max_photos=max_photos, processor=processor, attempts=1,
+        )
+    stack.push_async_callback(vision.close)
+    return vision

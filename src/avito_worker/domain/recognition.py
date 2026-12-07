@@ -78,6 +78,33 @@ class RecognitionSnapshot(Contract):
     facts: dict[str, Fact]
     conflicts: dict[str, list[str]]
     observations: list[PhotoObservation]
+    main: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    excluded_photo_ids: list[str] = Field(default_factory=list)
+
+
+class ListingRecognition(RecognitionResult):
+    main: str
+    keywords: list[str]
+    excluded_photo_ids: list[str]
+
+    @model_validator(mode="after")
+    def limit_copy(self) -> "ListingRecognition":
+        if len(self.main) > 800 or len(self.keywords) > 10:
+            raise ValueError("Listing text exceeds its limits")
+        if any(not phrase.strip() or len(phrase) > 48 for phrase in self.keywords):
+            raise ValueError("Search keywords exceed their limits")
+        self.main = " ".join(self.main.split())
+        self.keywords = list(dict.fromkeys(" ".join(phrase.split()) for phrase in self.keywords))
+        return self
+
+    def validate_photos(self, photos: list[Photo]) -> None:
+        super().validate_photos(photos)
+        excluded = set(self.excluded_photo_ids)
+        if not excluded <= {str(photo.id) for photo in photos}:
+            raise ValueError("An excluded image is outside the request")
+        if any(observation.photo_id in excluded for observation in self.observations):
+            raise ValueError("An excluded image cannot be evidence")
 
 
 class RecognitionError(RuntimeError):

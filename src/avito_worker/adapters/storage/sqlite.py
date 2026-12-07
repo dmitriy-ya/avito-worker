@@ -384,7 +384,10 @@ class Database:
                 if draft is not None:
                     if (draft.item_id, draft.item_revision) != (item.id, item.revision):
                         raise ValueError("Draft targets a different item revision")
-                    if draft.photo_ids != [photo.id for photo in item.photos]:
+                    selected = set(draft.photo_ids)
+                    if not selected or draft.photo_ids != [
+                        photo.id for photo in item.photos if photo.id in selected
+                    ]:
                         raise ValueError("Draft photos do not match the item")
                     connection.execute(
                         "INSERT INTO preliminary_drafts VALUES (?, ?, ?)",

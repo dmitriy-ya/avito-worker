@@ -2,18 +2,21 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import ForceReply, Message
 
-from avito_worker.application.preliminary import PreliminaryListings
+from avito_worker.application.preliminary import PreliminaryListings, next_owner_field
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
+from avito_worker.domain.recognition import FactField, RecognitionError
 
 logger = logging.getLogger(__name__)
-_SIZE_PROMPT = "Введите размер"
+_PROMPTS = {FactField.SIZE: "Введите размер", FactField.CONDITION: "Опишите состояние"}
+SendPhotos = Callable[[Message, Item, list[UUID]], Awaitable[Item | None]]
 
 
 class ListingMessages:
@@ -21,14 +24,24 @@ class ListingMessages:
         self.service = service
         self.tasks: dict[UUID, asyncio.Task] = {}
         self.slots = asyncio.Semaphore(3)
+        self.send_photos: SendPhotos | None = None
 
     async def show(self, message: Message, item: Item, group: int | None = None) -> None:
         heading = f"Вещь {group}\n" if group is not None else ""
         if item.status == ItemStatus.NEEDS_INPUT:
+            field = next_owner_field(item.facts)
+            if field is None:
+                return
+            prompt = _PROMPTS[field]
+            size = item.facts.get(FactField.SIZE)
+            hint = ""
+            if size and size.value and not size.confirmed_by_user:
+                hint = f"Размер по бирке: {size.value}.\n"
             await message.answer(
-                f"{_SIZE_PROMPT}\n{heading}ID вещи: {item.id}\nВерсия: {item.revision}\n"
-                "Ответьте на это сообщение. Если размер неизвестен, напишите «не знаю».",
-                reply_markup=ForceReply(input_field_placeholder=_SIZE_PROMPT),
+                f"{prompt}\n{heading}ID вещи: {item.id}\nВерсия: {item.revision}\n{hint}"
+                "Ответьте на это сообщение. Можно написать «не знаю»."
+                f"\nФото: /photos {item.id}",
+                reply_markup=ForceReply(input_field_placeholder=prompt),
             )
             return
         draft = await self.service.repo.get_preliminary_draft(item)
@@ -36,10 +49,12 @@ class ListingMessages:
             await message.answer("Для этой карточки пока нет предварительного текста.")
             return
         await message.answer(
-            f"{heading}Предварительный текст объявления\n\n"
+            f"{heading}Предварительный текст\n\n"
             f"{draft.title}\n\n{draft.description}\n\n"
-            f"Фото: {len(item.photos)} · Цена не рассчитана\n/listing {item.id}",
+            f"Фото: {len(draft.photo_ids)}",
         )
+        if self.send_photos is not None:
+            await self.send_photos(message, item, draft.photo_ids)
 
     def start(self, message: Message, item: Item, group: int | None = None) -> None:
         if item.id in self.tasks:
@@ -53,6 +68,16 @@ class ListingMessages:
                     await message.answer(
                         f"Для распознавания фото нужен настроенный режим AI.\n/listing {item.id}",
                     )
+                    return
+                except RecognitionError as error:
+                    if error.code == "no_item_photos":
+                        await message.answer(
+                            "На фото не найдена вещь для объявления. Исходники сохранены.",
+                        )
+                    else:
+                        await message.answer(
+                            f"Подготовку вещи не удалось завершить. Повторить: /listing {item.id}",
+                        )
                     return
                 except (RuntimeError, StaleRevisionError, OSError):
                     await message.answer(
@@ -100,12 +125,16 @@ def register(router: Router, messages: ListingMessages) -> None:
         else:
             await message.answer("Подготовка текста для этой карточки недоступна.")
 
-    @router.message(F.text, F.reply_to_message.text.startswith(f"{_SIZE_PROMPT}\n"))
-    async def reply_with_size(message: Message) -> None:
+    @router.message(F.text, F.reply_to_message.text.startswith(
+        tuple(f"{prompt}\n" for prompt in _PROMPTS.values()),
+    ))
+    async def reply_to_listing_question(message: Message) -> None:
         prompt = message.reply_to_message
         if prompt.from_user is None or prompt.from_user.id != message.bot.id:
             return
         try:
+            field = next(field for field, text in _PROMPTS.items()
+                         if prompt.text.splitlines()[0] == text)
             item_id = UUID(next(
                 line.removeprefix("ID вещи: ") for line in prompt.text.splitlines()
                 if line.startswith("ID вещи: ")
@@ -120,7 +149,7 @@ def register(router: Router, messages: ListingMessages) -> None:
         if item is None:
             return
         try:
-            updated = await service.answer_size(item, revision, message.text)
+            updated = await service.answer(item, revision, field, message.text)
         except StaleRevisionError:
             current = await service.find(message.chat.id, item_id)
             if current and current.status == ItemStatus.PRELIMINARY:

@@ -17,10 +17,23 @@ class GroupingProposal(BaseModel):
 
     def validate_partition(self, photo_count: int) -> None:
         numbers = [number for group in self.groups for number in group] + self.unassigned
+        numbers += self.excluded_numbers
         if any(not group for group in self.groups) or sorted(numbers) != list(
             range(1, photo_count + 1)
         ):
             raise ValueError("Every photo must occur exactly once")
+
+    @property
+    def excluded_numbers(self) -> list[int]:
+        return []
+
+
+class GroupingWithExclusions(GroupingProposal):
+    excluded: list[int]
+
+    @property
+    def excluded_numbers(self) -> list[int]:
+        return self.excluded
 
 
 class Batch(Contract):
@@ -29,9 +42,10 @@ class Batch(Contract):
     revision: int = 1
     source_revision: int | None = None
     grouping_version: str | None = None
-    proposal: GroupingProposal | None = None
+    proposal: GroupingWithExclusions | GroupingProposal | None = None
     groups: dict[int, list[int]] = Field(default_factory=dict)
     unassigned: list[int] = Field(default_factory=list)
+    excluded: list[int] = Field(default_factory=list)
     children: dict[int, UUID] = Field(default_factory=dict)
 
 

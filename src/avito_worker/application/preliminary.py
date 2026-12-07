@@ -1,4 +1,4 @@
-"""Prepare listing text from photo observations and ask only for a missing size."""
+"""Assemble listing text from generated copy and details provided by the owner."""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,16 @@ class ListingRepository(PipelineRepository, Protocol):
 
 class ListingArtifacts(ArtifactStore, Protocol):
     async def read(self, path: str | Path) -> bytes: ...
+
+
+def next_owner_field(facts: dict[str, Fact]) -> FactField | None:
+    size = facts.get(FactField.SIZE)
+    if size is None or (not size.value and not size.confirmed_by_user):
+        return FactField.SIZE
+    condition = facts.get(FactField.CONDITION)
+    if condition is None or not condition.confirmed_by_user:
+        return FactField.CONDITION
+    return None
 
 
 class PreliminaryListings:
@@ -64,60 +74,81 @@ class PreliminaryListings:
             raise RecognitionError("recognition_failed")
         snapshot_bytes = await self.artifacts.read(run.output_path)
         snapshot = RecognitionSnapshot.model_validate_json(snapshot_bytes)
+        if len(set(snapshot.excluded_photo_ids)) == len(item.photos):
+            raise RecognitionError("no_item_photos")
         # The recognition cache is keyed by photos. Use the current owner facts if its
         # cached snapshot predates them, and protect the final write with the item revision.
         facts = snapshot.facts | {
             field: fact for field, fact in item.facts.items() if fact.confirmed_by_user
         }
-        size = facts.get(FactField.SIZE)
-        needs_size = size is None or (not size.value and not size.confirmed_by_user)
-        return await self._save(item, facts, needs_size=needs_size)
+        return await self._save(item, facts, snapshot)
 
-    async def answer_size(self, item: Item, revision: int, answer: str) -> Item:
-        if item.status != ItemStatus.NEEDS_INPUT or item.revision != revision:
-            raise StaleRevisionError("Size question changed")
+    async def answer(self, item: Item, revision: int, field: FactField, answer: str) -> Item:
+        if (
+            item.status != ItemStatus.NEEDS_INPUT or item.revision != revision
+            or next_owner_field(item.facts) != field
+        ):
+            raise StaleRevisionError("Listing question changed")
         value = answer.strip()
-        if not value or len(value) > 40 or not value.isprintable():
-            raise ValueError("Введите размер одной строкой до 40 символов или «не знаю».")
+        limit = 40 if field == FactField.SIZE else 160
+        if not value or len(value) > limit or not value.isprintable():
+            raise ValueError(f"Ответьте одной строкой до {limit} символов или напишите «не знаю».")
         facts = item.facts | {
-            FactField.SIZE: Fact(
+            field: Fact(
                 value=None if value.casefold() == "не знаю" else value,
                 confirmed_by_user=True,
-                evidence=[Evidence(source="user", reference=FactField.SIZE)],
+                evidence=[Evidence(source="user", reference=field)],
             ),
         }
-        return await self._save(item, facts, needs_size=False)
+        snapshot = None
+        if next_owner_field(facts) is None:
+            run = (await self.repo.current_runs(item.id)).get(StageName.RECOGNITION)
+            if run is not None and run.output_path:
+                snapshot = RecognitionSnapshot.model_validate_json(
+                    await self.artifacts.read(run.output_path),
+                )
+        return await self._save(item, facts, snapshot)
 
-    async def _save(self, item: Item, facts: dict[str, Fact], *, needs_size: bool) -> Item:
+    async def _save(
+        self, item: Item, facts: dict[str, Fact], snapshot: RecognitionSnapshot | None,
+    ) -> Item:
+        needs_owner = next_owner_field(facts) is not None
         updated = item.model_copy(update={
             "revision": item.revision + 1,
             "updated_at": datetime.now(UTC),
-            "status": ItemStatus.NEEDS_INPUT if needs_size else ItemStatus.PRELIMINARY,
+            "status": ItemStatus.NEEDS_INPUT if needs_owner else ItemStatus.PRELIMINARY,
             "facts": facts,
         })
-        draft = None if needs_size else _make_draft(updated)
+        draft = None if needs_owner else _make_draft(updated, snapshot)
         await self.repo.save_preliminary_item(updated, draft, expected_revision=item.revision)
         return updated
 
 
-def _make_draft(item: Item) -> PreliminaryDraft:
+def _make_draft(item: Item, snapshot: RecognitionSnapshot | None) -> PreliminaryDraft:
     def value(field: FactField) -> str | None:
         fact = item.facts.get(field)
         return fact.value if fact else None
 
     item_type = value(FactField.TYPE)
     title = item_type or "Вещь с фото"
-    lines = []
-    for field, label in (
-        (FactField.BRAND, "Бренд"), (FactField.SIZE, "Размер"),
-        (FactField.MATERIAL, "Состав"), (FactField.CONDITION, "Состояние"),
-        (FactField.DEFECTS, "Видимые дефекты"),
-    ):
-        detail = value(field)
-        if detail:
-            lines.append(f"{label} — {detail}")
+    main = snapshot.main if snapshot else ""
+    keywords = snapshot.keywords if snapshot else []
+    if not main:
+        main = "\n".join(
+            f"{label} — {detail}"
+            for field, label in ((FactField.BRAND, "Бренд"), (FactField.MATERIAL, "Состав"))
+            if (detail := value(field))
+        ) or title
+    lines = [
+        main,
+        f"Размер — {value(FactField.SIZE) or 'неизвестен'}",
+        f"Состояние — {value(FactField.CONDITION) or 'не указано'}",
+    ]
+    if keywords:
+        lines.append("Ключевые слова — " + ", ".join(keywords))
+    excluded = set(snapshot.excluded_photo_ids) if snapshot else set()
     return PreliminaryDraft(
         item_id=item.id, item_revision=item.revision, title=title,
-        description="\n".join(lines) or "Дополнительные характеристики по фото не определены.",
-        photo_ids=[photo.id for photo in item.photos],
+        description="\n\n".join(lines),
+        photo_ids=[photo.id for photo in item.photos if str(photo.id) not in excluded],
     )

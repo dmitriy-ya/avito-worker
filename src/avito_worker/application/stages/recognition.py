@@ -7,6 +7,7 @@ from avito_worker.domain.errors import MissingRequiredDataError
 from avito_worker.domain.models import Evidence, Fact, Item
 from avito_worker.domain.recognition import (
     FactField,
+    ListingRecognition,
     PhotoObservation,
     RecognitionError,
     RecognitionSnapshot,
@@ -53,4 +54,9 @@ async def recognize_item(item: Item, recognizer: Recognizer) -> RecognitionSnaps
     return RecognitionSnapshot(
         item_id=item.id, item_revision=item.revision, facts=facts,
         conflicts=conflicts, observations=result.observations,
+        main=result.main if isinstance(result, ListingRecognition) else "",
+        keywords=result.keywords if isinstance(result, ListingRecognition) else [],
+        excluded_photo_ids=(
+            result.excluded_photo_ids if isinstance(result, ListingRecognition) else []
+        ),
     )

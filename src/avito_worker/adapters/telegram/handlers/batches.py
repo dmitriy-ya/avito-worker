@@ -35,7 +35,7 @@ def register(
             await message.answer("Не удалось открыть лист проверки. Повторить: /batch_status")
             return
         markup = None
-        if not batch.unassigned:
+        if batch.groups and not batch.unassigned:
             markup = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(
                     text="Подтвердить все группы",
@@ -47,10 +47,11 @@ def register(
             caption=(
                 f"Партия {batch.item_id} · версия {batch.revision}\n\n"
                 f"Вещей: {len(batch.groups)} · Фото без группы (G0): {len(batch.unassigned)}\n"
+                f"Исключено (X): {len(batch.excluded)}\n"
                 "На листе # — номер фото, G — номер вещи.\n\n"
                 "Ответьте на этот лист командой /batch_move 4 2, чтобы перенести фото №4 "
                 "в группу G2. Вместо 2 можно указать new для новой вещи или 0, "
-                "чтобы отложить фото.\n"
+                "чтобы отложить фото, или skip, чтобы исключить его.\n"
                 "/batch_merge 2 1 объединит G2 с G1."
             ),
             reply_markup=markup,
@@ -68,7 +69,7 @@ def register(
         if batch.children:
             statuses = {
                 ItemStatus.PROCESSING: "в обработке",
-                ItemStatus.NEEDS_INPUT: "нужен размер",
+                ItemStatus.NEEDS_INPUT: "нужны размер или состояние",
                 ItemStatus.PRELIMINARY: "текст готов",
             }
             lines = [f"Партия {batch.item_id}"]
@@ -126,7 +127,10 @@ def register(
             batch_id, revision = UUID(batch_key), int(version)
             origin, destination = (command.args or "").split()
             origin_number = int(origin)
-            destination_number = None if destination == "new" else int(destination)
+            if destination == "new":
+                destination_number = None
+            else:
+                destination_number = -1 if destination == "skip" else int(destination)
             if command.command.lower() == "batch_merge" and destination_number is None:
                 raise ValueError
         except ValueError:

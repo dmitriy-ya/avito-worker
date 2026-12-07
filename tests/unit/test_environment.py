@@ -57,7 +57,7 @@ def test_live_credentials_required():
         _env_file=None, telegram_bot_token="123456:EXAMPLE", telegram_owner_id=1, ai_mode="live"
     )
     with pytest.raises(ValueError):
-        settings.validate_bot_credentials()
+        settings.validate_ai_provider()
 
 
 def test_secret_is_not_in_startup_error(tmp_path):

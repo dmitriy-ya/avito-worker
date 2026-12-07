@@ -25,8 +25,9 @@ def _render(titles: Mapping[int, int], thumbnails: list[bytes]) -> bytes:
             x = index % _COLUMNS * _TILE
             y = index // _COLUMNS * (_TILE + _HEADER)
             draw.rectangle((x, y, x + _TILE - 1, y + _HEADER - 1),
-                           fill="#a6372a" if group == 0 else "#233955")
-            draw.text((x + 7, y + 3), f"#{photo}   G{group}", font=font, fill="white")
+                           fill="#a6372a" if group <= 0 else "#233955")
+            label = "X" if group < 0 else f"G{group}"
+            draw.text((x + 7, y + 3), f"#{photo}   {label}", font=font, fill="white")
             with Image.open(BytesIO(thumbnails[index])) as thumbnail:
                 sheet.paste(thumbnail, (x + 2, y + _HEADER + 2))
         output = BytesIO()
@@ -39,7 +40,8 @@ async def render_batch_sheet(
 ) -> bytes:
     titles = {
         photo: group
-        for group, photos in [*sorted(batch.groups.items()), (0, batch.unassigned)]
+        for group, photos in [*sorted(batch.groups.items()), (0, batch.unassigned),
+                              (-1, batch.excluded)]
         for photo in photos
     }
     options = ImageOptions(size=_TILE - 4, jpeg_quality=82)

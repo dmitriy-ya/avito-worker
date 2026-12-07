@@ -1,11 +1,18 @@
 """Configuration contract. Parsed explicitly at runtime, never during import."""
 
+import sys
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_IS_MACOS = sys.platform == "darwin"
+
+
+class LocalInferenceUnavailableError(ValueError):
+    """Local inference is disabled on macOS while GPU crashes are investigated."""
 
 
 class Settings(BaseSettings):
@@ -16,11 +23,14 @@ class Settings(BaseSettings):
     timezone: str = "Europe/Moscow"
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = Field(default=None, gt=0)
-    background_mode: Literal["local", "photoroom"] = "local"
-    photoroom_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     openai_model: str | None = None
-    ai_mode: Literal["stub", "live"] = "stub"
+    ai_mode: Literal["stub", "ollama", "openai", "openrouter", "live"] = "stub"
+    openrouter_api_key: SecretStr | None = None
+    openrouter_model: str = Field(default="google/gemini-3.1-flash-lite", min_length=1)
+    ollama_model: str = Field(default="gemma4:latest", min_length=1, pattern=r"^\S+$")
+    background_mode: Literal["local", "photoroom"] = "local"
+    photoroom_api_key: SecretStr | None = None
     max_photo_files: int = Field(default=20, ge=1, le=50)
     max_photo_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
     max_photo_pixels: int = Field(default=25_000_000, ge=1, le=50_000_000)
@@ -34,7 +44,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "telegram_owner_id", "telegram_bot_token", "openai_api_key", "openai_model",
-        "photoroom_api_key", mode="before",
+        "openrouter_api_key", "photoroom_api_key", mode="before",
     )
     @classmethod
     def blank_to_none(cls, value: object) -> object:
@@ -81,8 +91,18 @@ class Settings(BaseSettings):
             validate_token(self.telegram_bot_token.get_secret_value())
         except TokenValidationError:
             raise ValueError("Invalid Telegram bot token format") from None
-        if self.ai_mode == "live" and (not self.openai_api_key or not self.openai_model):
-            raise ValueError("Live AI requires AW_OPENAI_API_KEY and AW_OPENAI_MODEL")
+
+    def validate_ai_provider(self) -> None:
+        if self.ai_mode == "ollama" and _IS_MACOS:
+            raise LocalInferenceUnavailableError(
+                "Локальный Ollama в боте отключён на macOS. "
+                "Для обработки фото выберите AW_AI_MODE=stub.",
+            )
+        openai_configured = self.openai_api_key and self.openai_model
+        if self.ai_mode in {"openai", "live"} and not openai_configured:
+            raise ValueError("OpenAI requires AW_OPENAI_API_KEY and AW_OPENAI_MODEL")
+        if self.ai_mode == "openrouter" and not self.openrouter_api_key:
+            raise ValueError("OpenRouter requires AW_OPENROUTER_API_KEY")
 
     def validate_background_provider(self) -> None:
         if self.background_mode == "photoroom" and not self.photoroom_api_key:

@@ -10,7 +10,7 @@ from pydantic_settings.exceptions import SettingsError
 
 from avito_worker.adapters.telegram.connectivity import WebhookConfiguredError, explain_error
 from avito_worker.cli_storage import add_storage_commands, run_storage
-from avito_worker.config import Settings
+from avito_worker.config import LocalInferenceUnavailableError, Settings
 from avito_worker.diagnostics import doctor
 from avito_worker.logging import configure_logging
 from avito_worker.runtime import AlreadyRunningError, lifecycle_check
@@ -23,6 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     doctor_parser = sub.add_parser("doctor", help="Configuration/storage/schema checks")
     doctor_parser.add_argument(
         "--telegram", action="store_true", help="Also check Telegram API without reading updates"
+    )
+    doctor_parser.add_argument(
+        "--openrouter", action="store_true", help="Verify OpenRouter key without model inference"
     )
     check = sub.add_parser("runtime-check", help="Offline lifecycle and single-instance check")
     check.add_argument("--seconds", type=float, default=None)
@@ -40,6 +43,14 @@ def main(argv: list[str] | None = None) -> int:
                 report["network_used"] = True
                 result = asyncio.run(check_telegram(settings))
                 report["checks"]["telegram"] = result
+                if result["status"] != "ok":
+                    report["status"], code = "error", 1
+            if getattr(args, "openrouter", False):
+                from avito_worker.diagnostics import check_openrouter
+
+                report["network_used"] |= bool(settings.openrouter_api_key)
+                result = asyncio.run(check_openrouter(settings))
+                report["checks"]["openrouter_key"] = result
                 if result["status"] != "ok":
                     report["status"], code = "error", 1
             print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -79,6 +90,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except TelegramAPIError as error:
         print(explain_error(error))
+        return 2
+    except LocalInferenceUnavailableError as error:
+        print(str(error))
         return 2
     except (ValueError, OSError):
         print("Startup failed: check credentials, data directory and permissions.")

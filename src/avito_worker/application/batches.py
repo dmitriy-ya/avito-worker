@@ -69,6 +69,7 @@ class BatchService:
             "proposal": proposal,
             "groups": dict(enumerate(proposal.groups, start=1)),
             "unassigned": proposal.unassigned,
+            "excluded": proposal.excluded_numbers,
         })
         await self.repo.save_batch(result)
         return result
@@ -82,6 +83,7 @@ class BatchService:
         self._editable(batch, batch.revision)
         groups = {number: photos.copy() for number, photos in batch.groups.items()}
         groups[0] = batch.unassigned.copy()
+        groups[-1] = batch.excluded.copy()
         origin = next((number for number, photos in groups.items() if photo in photos), None)
         if origin is None or (destination is not None and destination not in groups):
             raise ValueError("Укажите номера фото и группы с листа проверки.")
@@ -101,15 +103,17 @@ class BatchService:
         groups = batch.groups.copy()
         groups[destination] = groups[destination] + groups.pop(origin)
         groups[0] = batch.unassigned
+        groups[-1] = batch.excluded
         return await self._save_layout(batch, groups)
 
     async def _save_layout(self, batch: Batch, groups: dict[int, list[int]]) -> Batch:
         result = batch.model_copy(update={
             "revision": batch.revision + 1,
             "groups": {
-                number: sorted(photos) for number, photos in groups.items() if number and photos
+                number: sorted(photos) for number, photos in groups.items() if number > 0 and photos
             },
             "unassigned": sorted(groups[0]),
+            "excluded": sorted(groups[-1]),
         })
         await self.repo.save_batch(result)
         return result
@@ -118,6 +122,8 @@ class BatchService:
         self._editable(batch, revision)
         if batch.unassigned:
             raise ValueError("Распределите фото из группы 0 перед подтверждением.")
+        if not batch.groups:
+            raise ValueError("Подтверждать пока нечего. Добавьте фото хотя бы в одну группу.")
         now = datetime.now(UTC)
         items = []
         children = {}
