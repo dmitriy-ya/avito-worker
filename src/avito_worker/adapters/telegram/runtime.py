@@ -81,14 +81,17 @@ def build_dispatcher(
         db, store, vision, recognition_version=vision.version if vision else "unconfigured",
         editor=editor,
     )
+    photo_router, show_previews, prepare_photos = photos.configure_photo_router(
+        settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
+    )
+
+    async def send_files(message: Message, paths: list[str]) -> None:
+        await photos.send_photo_files(message, store, paths)
+
     listing_messages = listings.ListingMessages(preliminary, QueuePolicy(
         timezone=ZoneInfo(settings.timezone), hours=tuple(settings.reminder_hours),
         days=settings.planning_days, daily_limit=settings.daily_listing_limit,
-    ))
-    photo_router, show_previews = photos.configure_photo_router(
-        settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
-    )
-    listing_messages.send_photos = show_previews
+    ), prepare_photos, send_files)
     preview_processor = build_image_processor(
         max_file_bytes=settings.max_photo_file_bytes,
         max_pixels=settings.max_photo_pixels,
@@ -124,6 +127,7 @@ async def run(settings: Settings) -> None:
     settings.validate_market_search()
     with ExitStack() as stack:
         acquire_locks(stack, settings)
+        logger.info("bot_starting", extra={"ai_mode": settings.ai_mode})
         database = await asyncio.to_thread(open_database, settings.data_dir / "app.sqlite3")
         store = build_artifact_store(settings.data_dir)
         processor = build_image_inspector(

@@ -465,8 +465,9 @@ class Database:
                     raise StaleRevisionError("Listing draft missing")
                 draft = PreliminaryDraft.model_validate_json(row["data"])
                 ready_photos = {photo.id for photo in item.photos if photo.processed_path}
-                if draft.price is None or not draft.photo_ids or not (
-                    set(draft.photo_ids) <= ready_photos
+                if (
+                    draft.price is None or not draft.is_ready(item.facts)
+                    or not draft.photo_ids or not set(draft.photo_ids) <= ready_photos
                 ):
                     raise ValueError(
                         "Откройте объявление и завершите подготовку цены и фотографий."

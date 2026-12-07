@@ -31,14 +31,13 @@ class ListingArtifacts(ArtifactStore, Protocol):
     async def read(self, path: str | Path) -> bytes: ...
 
 
-def next_owner_field(facts: dict[str, Fact]) -> FactField | None:
-    size = facts.get(FactField.SIZE)
-    if size is None or (not size.value and not size.confirmed_by_user):
-        return FactField.SIZE
-    condition = facts.get(FactField.CONDITION)
-    if condition is None or not condition.confirmed_by_user:
-        return FactField.CONDITION
-    return None
+def listing_description(main: str, facts: dict[str, Fact]) -> str:
+    details = []
+    for field, label in ((FactField.SIZE, "Размер"), (FactField.CONDITION, "Состояние")):
+        fact = facts.get(field)
+        if fact and fact.confirmed_by_user:
+            details.append(f"{label}: {fact.value or 'не указано'}")
+    return main + ("\n\n" + "\n".join(details) if details else "")
 
 
 class PreliminaryListings:
@@ -107,6 +106,37 @@ class PreliminaryListings:
         }
         return await self._save(item, facts, snapshot)
 
+    async def resume_legacy(self, item: Item) -> Item:
+        if item.status != ItemStatus.NEEDS_INPUT:
+            return item
+        run = (await self.repo.current_runs(item.id)).get(StageName.RECOGNITION)
+        snapshot = None
+        if run and run.output_path:
+            snapshot = RecognitionSnapshot.model_validate_json(
+                await self.artifacts.read(run.output_path),
+            )
+        return await self._save(item, item.facts, snapshot)
+
+    async def begin_details(self, item: Item, revision: int) -> Item:
+        draft = await self.repo.get_preliminary_draft(item)
+        if item.status != ItemStatus.PRELIMINARY or item.revision != revision or draft is None:
+            raise StaleRevisionError("Listing changed")
+        if draft.detail_step:
+            return item
+        return await self._update_draft(item, draft, detail_step="size", price=None)
+
+    async def _update_draft(
+        self, item: Item, draft: PreliminaryDraft, *, facts: dict[str, Fact] | None = None,
+        **changes: object,
+    ) -> Item:
+        updated = item.model_copy(update={
+            "revision": item.revision + 1, "updated_at": datetime.now(UTC),
+            "facts": item.facts if facts is None else facts,
+        })
+        draft = draft.model_copy(update=changes | {"item_revision": updated.revision})
+        await self.repo.save_preliminary_item(updated, draft, expected_revision=item.revision)
+        return updated
+
     async def set_manual_price(
         self, item: Item, price: Decimal, *, revision: int | None = None,
     ) -> Item:
@@ -119,14 +149,13 @@ class PreliminaryListings:
             raise ValueError("Сначала завершите описание вещи.")
         if not price.is_finite() or not 0 < price <= 100_000_000 or price.as_tuple().exponent < -2:
             raise ValueError("Укажите положительную цену в рублях, до двух знаков после запятой.")
-        if draft.price == price:
+        if revision is not None and draft.detail_step != "price":
+            raise StaleRevisionError("Listing price question changed")
+        if draft.detail_step in {"size", "condition"}:
+            raise ValueError("Сначала ответьте на вопросы о размере и состоянии.")
+        if draft.price == price and draft.detail_step is None:
             return item
-        updated = item.model_copy(update={
-            "revision": item.revision + 1, "updated_at": datetime.now(UTC),
-        })
-        draft = draft.model_copy(update={"item_revision": updated.revision, "price": price})
-        await self.repo.save_preliminary_item(updated, draft, expected_revision=item.revision)
-        return updated
+        return await self._update_draft(item, draft, price=price, detail_step=None)
 
     async def revise(self, item: Item, revision: int, feedback: str) -> Item:
         if self.editor_pipeline is None:
@@ -139,10 +168,11 @@ class PreliminaryListings:
         if not feedback or len(feedback) > 1000 or not feedback.isprintable():
             raise ValueError("Опишите правку текстом до 1000 символов.")
         draft = await self.repo.get_preliminary_draft(item)
-        if draft is None or draft.price is None:
+        if draft is None:
             raise StaleRevisionError("The listing is not ready")
-        main, separator, remainder = draft.description.partition("\n\n")
-        copy = ListingCopy(title=draft.title, main=main)
+        if draft.detail_step:
+            raise ValueError("Сначала ответьте на вопросы об объявлении.")
+        copy = ListingCopy(title=draft.title, main=draft.main_text)
         run = await self.editor_pipeline.run_stage(
             item.id, StageName.DESCRIPTION, expected_revision=revision,
             parameters={"copy": copy.model_dump(mode="json"), "feedback": feedback},
@@ -152,32 +182,35 @@ class PreliminaryListings:
         revised = ListingCopy.model_validate_json(await self.artifacts.read(run.output_path))
         if revised == copy:
             return item
-        updated = item.model_copy(update={
-            "revision": revision + 1, "updated_at": datetime.now(UTC),
-        })
-        draft = draft.model_copy(update={
-            "item_revision": updated.revision, "title": revised.title,
-            "description": revised.main + separator + remainder,
-        })
-        await self.repo.save_preliminary_item(updated, draft, expected_revision=revision)
-        return updated
+        return await self._update_draft(
+            item, draft, title=revised.title, main=revised.main,
+            description=listing_description(revised.main, item.facts),
+        )
 
     async def answer(self, item: Item, revision: int, field: FactField, answer: str) -> Item:
+        draft = await self.repo.get_preliminary_draft(item)
         if (
-            item.status != ItemStatus.NEEDS_INPUT or item.revision != revision
-            or next_owner_field(item.facts) != field
+            item.status != ItemStatus.PRELIMINARY or item.revision != revision
+            or draft is None or draft.detail_step != field
         ):
             raise StaleRevisionError("Listing question changed")
-        return await self._set_owner_fact(item, field, answer)
+        step = "condition" if field == FactField.SIZE else "price"
+        return await self._set_owner_fact(item, draft, field, answer, step=step)
 
     async def correct(self, item: Item, field: FactField, answer: str) -> Item:
-        if item.status not in {ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}:
-            raise ValueError("Исправление доступно после распознавания вещи.")
         if field not in {FactField.SIZE, FactField.CONDITION}:
             raise ValueError("Можно исправить размер или состояние.")
-        return await self._set_owner_fact(item, field, answer)
+        if item.status == ItemStatus.NEEDS_INPUT:
+            item = await self.resume_legacy(item)
+        draft = await self.repo.get_preliminary_draft(item)
+        if item.status != ItemStatus.PRELIMINARY or draft is None:
+            raise ValueError("Исправление доступно после распознавания вещи.")
+        return await self._set_owner_fact(item, draft, field, answer, step=draft.detail_step)
 
-    async def _set_owner_fact(self, item: Item, field: FactField, answer: str) -> Item:
+    async def _set_owner_fact(
+        self, item: Item, draft: PreliminaryDraft, field: FactField, answer: str,
+        *, step: str | None,
+    ) -> Item:
         value = answer.strip()
         limit = 40 if field == FactField.SIZE else 160
         if not value or len(value) > limit or not value.isprintable():
@@ -187,29 +220,25 @@ class PreliminaryListings:
             confirmed_by_user=True,
             evidence=[Evidence(source="user", reference=field)],
         )
-        if item.facts.get(field) == fact:
+        if item.facts.get(field) == fact and draft.detail_step == step:
             return item
         facts = item.facts | {field: fact}
-        snapshot = None
-        if next_owner_field(facts) is None:
-            run = (await self.repo.current_runs(item.id)).get(StageName.RECOGNITION)
-            if run is not None and run.output_path:
-                snapshot = RecognitionSnapshot.model_validate_json(
-                    await self.artifacts.read(run.output_path),
-                )
-        return await self._save(item, facts, snapshot)
+        main = draft.main_text
+        return await self._update_draft(
+            item, draft, facts=facts, main=main, price=None, detail_step=step,
+            description=listing_description(main, facts),
+        )
 
     async def _save(
         self, item: Item, facts: dict[str, Fact], snapshot: RecognitionSnapshot | None,
     ) -> Item:
-        needs_owner = next_owner_field(facts) is not None
         updated = item.model_copy(update={
             "revision": item.revision + 1,
             "updated_at": datetime.now(UTC),
-            "status": ItemStatus.NEEDS_INPUT if needs_owner else ItemStatus.PRELIMINARY,
+            "status": ItemStatus.PRELIMINARY,
             "facts": facts,
         })
-        draft = None if needs_owner else _make_draft(updated, snapshot)
+        draft = _make_draft(updated, snapshot)
         await self.repo.save_preliminary_item(updated, draft, expected_revision=item.revision)
         return updated
 
@@ -222,23 +251,15 @@ def _make_draft(item: Item, snapshot: RecognitionSnapshot | None) -> Preliminary
     item_type = value(FactField.TYPE)
     title = item_type or "Вещь с фото"
     main = snapshot.main if snapshot else ""
-    keywords = snapshot.keywords if snapshot else []
     if not main:
         main = "\n".join(
             f"{label} — {detail}"
             for field, label in ((FactField.BRAND, "Бренд"), (FactField.MATERIAL, "Состав"))
             if (detail := value(field))
         ) or title
-    lines = [
-        main,
-        f"Размер — {value(FactField.SIZE) or 'неизвестен'}",
-        f"Состояние — {value(FactField.CONDITION) or 'не указано'}",
-    ]
-    if keywords:
-        lines.append("Ключевые слова — " + ", ".join(keywords))
     excluded = set(snapshot.excluded_photo_ids) if snapshot else set()
     return PreliminaryDraft(
         item_id=item.id, item_revision=item.revision, title=title,
-        description="\n\n".join(lines),
+        description=listing_description(main, item.facts), main=main,
         photo_ids=[photo.id for photo in item.photos if str(photo.id) not in excluded],
     )

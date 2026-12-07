@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     CallbackQuery,
@@ -17,10 +18,11 @@ from aiogram.types import (
     LinkPreviewOptions,
     Message,
 )
+from aiohttp import ClientError
 
 from avito_worker.application.manual_market import ManualMarket, parse_costs, parse_quotes
 from avito_worker.application.ports import MarketSearch
-from avito_worker.application.preliminary import PreliminaryListings, next_owner_field
+from avito_worker.application.preliminary import PreliminaryListings
 from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.stages.comparables import ComparableSearch
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
@@ -32,7 +34,8 @@ _PROMPTS = {FactField.SIZE: "Введите размер", FactField.CONDITION: 
 _PRICE_PROMPT = "Введите цену"
 _EDIT_PROMPT = "Опишите, что изменить"
 _ACTION_PREFIX = "list:"
-SendPhotos = Callable[[Message, Item, list[UUID]], Awaitable[Item | None]]
+PreparePhotos = Callable[[Item, list[UUID]], Awaitable[Item]]
+SendFiles = Callable[[Message, list[str]], Awaitable[None]]
 
 _PROVIDER_ERRORS = {
     "insufficient_credits": "Недостаточно кредитов OpenRouter. Проверьте баланс и лимит ключа.",
@@ -59,12 +62,16 @@ def _prompt_context(prompt: Message, bot_id: int) -> tuple[UUID, int]:
 
 
 class ListingMessages:
-    def __init__(self, service: PreliminaryListings, policy: QueuePolicy) -> None:
+    def __init__(
+        self, service: PreliminaryListings, policy: QueuePolicy,
+        prepare_photos: PreparePhotos, send_files: SendFiles,
+    ) -> None:
         self.service = service
         self.policy = policy
         self.tasks: dict[UUID, asyncio.Task] = {}
         self.slots = asyncio.Semaphore(3)
-        self.send_photos: SendPhotos | None = None
+        self.prepare_photos = prepare_photos
+        self.send_files = send_files
         self.market = ManualMarket(service.repo, service.artifacts)
         self.search: ComparableSearch | None = None
 
@@ -89,15 +96,20 @@ class ListingMessages:
         )
 
     async def show(self, message: Message, item: Item, group: int | None = None) -> None:
+        draft = await self.service.repo.get_preliminary_draft(item)
+        if draft is None:
+            await message.answer("Для этой карточки пока нет предварительного текста.")
+            return
         heading = f"Вещь {group}\n" if group is not None else ""
-        if item.status == ItemStatus.NEEDS_INPUT:
-            field = next_owner_field(item.facts)
-            if field is None:
-                return
+        if draft.detail_step == "price":
+            await self.ask_price(message, item, heading)
+            return
+        if draft.detail_step is not None:
+            field = FactField(draft.detail_step)
             prompt = _PROMPTS[field]
             size = item.facts.get(FactField.SIZE)
             hint = ""
-            if size and size.value and not size.confirmed_by_user:
+            if field == FactField.SIZE and size and size.value and not size.confirmed_by_user:
                 hint = f"Размер по бирке: {size.value}.\n"
             await message.answer(
                 f"{prompt}\n{heading}ID вещи: {item.id}\nВерсия: {item.revision}\n{hint}"
@@ -105,76 +117,96 @@ class ListingMessages:
                 reply_markup=ForceReply(input_field_placeholder=prompt),
             )
             return
-        draft = await self.service.repo.get_preliminary_draft(item)
-        if draft is None:
-            await message.answer("Для этой карточки пока нет предварительного текста.")
-            return
-        if draft.price is None:
-            await self.ask_price(message, item, heading)
-            return
 
-        copy = f"{draft.title}\n\n{draft.description}"
-        shown = await self.send_photos(message, item, draft.photo_ids) if self.send_photos else item
-        if shown is None:
-            await message.answer(
-                f"Откройте /listing {item.id}, чтобы снова получить объявление."
-            )
-            return
-        ref = f"{shown.id.hex}:{shown.revision}"
+        price = f"\nЦена: {draft.price:f} ₽" if draft.price is not None else ""
+        ref = f"{item.id.hex}:{item.revision}"
         await message.answer(
-            f"{heading}{copy}\n\nЦена — {draft.price:f} ₽"
-            "\n\nПодтвердите, чтобы добавить в очередь напоминаний.",
+            f"{heading}{draft.title}\n{draft.description}{price}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Подтвердить", callback_data=f"{_ACTION_PREFIX}a:{ref}"),
+                InlineKeyboardButton(text="Уточнить", callback_data=f"{_ACTION_PREFIX}u:{ref}"),
                 InlineKeyboardButton(
                     text="Редактировать", callback_data=f"{_ACTION_PREFIX}e:{ref}",
                 ),
             ]]),
         )
+        if draft.is_ready(item.facts):
+            await message.answer(
+                "Подтвердить и добавить в очередь?",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Да", callback_data=f"{_ACTION_PREFIX}a:{ref}"),
+                ]]),
+            )
+
+    async def deliver(self, message: Message, items: list[tuple[int | None, Item]]) -> None:
+        ready: list[tuple[int | None, Item, list[str]]] = []
+        for group, item in items:
+            try:
+                current = await self.service.process(item)
+                draft = await self.service.repo.get_preliminary_draft(current)
+                if draft is None:
+                    raise RuntimeError("Missing draft")
+                if draft.detail_step:
+                    await self.show(message, current, group)
+                    continue
+                prepared = await self.prepare_photos(current, draft.photo_ids)
+                by_id = {photo.id: photo.processed_path for photo in prepared.photos}
+                paths = [by_id.get(photo_id) for photo_id in draft.photo_ids]
+                if not all(paths):
+                    raise RuntimeError("Missing export path")
+                ready.append((group, prepared, [path for path in paths if path]))
+            except FeatureNotImplementedError:
+                await message.answer(
+                    f"Для распознавания фото нужен настроенный режим AI.\n/listing {item.id}",
+                )
+            except RecognitionError as error:
+                reason = recognition_problem(error, "Подготовку вещи не удалось завершить.")
+                if error.code == "no_item_photos":
+                    reason = "На фото не найдена вещь для объявления. Исходники сохранены."
+                await message.answer(f"{reason}\nПовторить: /listing {item.id}")
+            except (RuntimeError, ValueError, OSError):
+                await message.answer(
+                    f"Подготовку вещи не удалось завершить. Повторить: /listing {item.id}",
+                )
+        if not ready:
+            return
+
+        logger.info("listing_cards_prepared")
+        await message.answer(f"{sum(len(paths) for _, _, paths in ready)} фото обработаны")
+        for group, item, paths in ready:
+            try:
+                await self.send_files(message, paths)
+            except (TelegramAPIError, ClientError, OSError, ValueError):
+                logger.warning("listing_photo_delivery_failed")
+                await message.answer(f"Не удалось отправить фото. Повторить: /listing {item.id}")
+                continue
+            await self.show(message, item, group)
 
     def start(self, message: Message, item: Item, group: int | None = None) -> None:
-        if item.id in self.tasks:
+        self.start_many(message, [(group, item)])
+
+    def start_many(self, message: Message, items: list[tuple[int | None, Item]]) -> None:
+        pending = [(group, item) for group, item in items if item.id not in self.tasks]
+        if not pending:
             return
 
         async def process() -> None:
             async with self.slots:
-                try:
-                    current = await self.service.process(item)
-                except FeatureNotImplementedError:
-                    await message.answer(
-                        f"Для распознавания фото нужен настроенный режим AI.\n/listing {item.id}",
-                    )
-                    return
-                except RecognitionError as error:
-                    if error.code == "no_item_photos":
-                        await message.answer(
-                            "На фото не найдена вещь для объявления. Исходники сохранены.",
-                        )
-                    else:
-                        reason = recognition_problem(error, "Подготовку вещи не удалось завершить.")
-                        await message.answer(
-                            f"{reason}\nПовторить: /listing {item.id}",
-                        )
-                    return
-                except (RuntimeError, StaleRevisionError, OSError):
-                    await message.answer(
-                        f"Подготовку вещи не удалось завершить. Повторить: /listing {item.id}",
-                    )
-                    return
-                await self.show(message, current, group)
+                await self.deliver(message, pending)
 
         task = asyncio.create_task(process())
-        self.tasks[item.id] = task
+        for _, item in pending:
+            self.tasks[item.id] = task
 
         def forget(completed: asyncio.Task) -> None:
-            self.tasks.pop(item.id, None)
+            for _, item in pending:
+                self.tasks.pop(item.id, None)
             if not completed.cancelled() and completed.exception() is not None:
                 logger.warning("preliminary_listing_task_failed")
 
         task.add_done_callback(forget)
 
     async def shutdown(self) -> None:
-        tasks = list(self.tasks.values())
+        tasks = set(self.tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -203,7 +235,7 @@ def register(
             await message.answer("Подготавливаю текст объявления.")
             messages.start(message, item)
         elif item.status in {ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}:
-            await messages.show(message, item)
+            messages.start(message, await service.resume_legacy(item))
         elif item.status == ItemStatus.QUEUED:
             await message.answer("Объявление сохранено в очереди напоминаний. Открыть /queue.")
         elif item.status == ItemStatus.PUBLISHED:
@@ -219,7 +251,7 @@ def register(
         try:
             action, key, revision_text = callback.data.removeprefix(_ACTION_PREFIX).split(":")
             item_id, revision = UUID(key), int(revision_text)
-            if action not in {"a", "e"}:
+            if action not in {"a", "e", "u"}:
                 raise ValueError
         except ValueError:
             await callback.answer("Откройте объявление заново.")
@@ -232,11 +264,16 @@ def register(
                     callback.from_user.id, item_id, revision, datetime.now(UTC), messages.policy,
                 )
                 slot = entry.scheduled_at.astimezone(messages.policy.timezone)
+                logger.info("listing_queued")
                 await message.answer(f"Объявление в очереди. Слот — {slot:%d.%m %H:%M}.\n/queue")
                 return
             item = await service.find(callback.from_user.id, item_id)
             if item is None or item.status != ItemStatus.PRELIMINARY or item.revision != revision:
                 raise StaleRevisionError("Listing changed")
+            if action == "u":
+                updated = await service.begin_details(item, revision)
+                await messages.show(message, updated)
+                return
             if service.editor is None:
                 await message.answer("Для редактирования нужен режим OpenRouter или OpenAI.")
                 return
@@ -392,7 +429,7 @@ def register(
                 "\n".join(result), link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
             draft = await service.repo.get_preliminary_draft(item)
-            if draft is not None and draft.price is None:
+            if draft is not None and draft.detail_step == "price":
                 await messages.ask_price(message, item, "")
 
     @router.message(F.text, F.reply_to_message.text.startswith(_PRICE_PROMPT))

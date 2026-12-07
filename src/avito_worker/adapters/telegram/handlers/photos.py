@@ -32,6 +32,7 @@ _PREFIX = "photos:"
 _MAX_ALBUM = 10
 _EDITABLE = {ItemStatus.PROCESSING, ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}
 PreviewHandler = Callable[[Message, Item, list[UUID] | None], Awaitable[Item | None]]
+PhotoPreparer = Callable[[Item, list[UUID]], Awaitable[Item]]
 
 
 class StoredPhoto(InputFile):
@@ -72,7 +73,7 @@ async def send_photo_files(
 def configure_photo_router(
     settings: Settings, db: Database, store: FileArtifactStore,
     guard: OwnerGuard, recognition_running: Callable[[UUID], bool],
-) -> tuple[Router, PreviewHandler]:
+) -> tuple[Router, PreviewHandler, PhotoPreparer]:
     router = Router(name="photos")
     router.message.outer_middleware(guard)
     router.callback_query.outer_middleware(guard)
@@ -127,7 +128,7 @@ def configure_photo_router(
             )
             return None
         await message.answer(
-            f"{len(paths)} фото обработано",
+            f"{len(paths)} фото обработаны",
             reply_markup=_controls(result) if manual else None,
         )
         return result
@@ -165,4 +166,7 @@ def configure_photo_router(
         except (TelegramAPIError, ClientError, OSError, ValueError):
             await message.answer("Не удалось подтвердить отправку всех оригиналов.")
 
-    return router, show_previews
+    async def prepare(item: Item, photo_ids: list[UUID]) -> Item:
+        return await service.apply(item, tone_photo_ids=photo_ids)
+
+    return router, show_previews, prepare

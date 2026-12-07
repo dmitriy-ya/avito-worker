@@ -31,8 +31,16 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     session.files["item"] = fixture_image("red")
     await dispatcher.feed_update(bot, message(2, 101, document=file("item")))
     await dispatcher.feed_update(bot, callback(3, finish))
-    size = await wait_for(session, "Введите размер")
-    assert not session.uploaded
+    initial = await wait_for(session, "Куртка\nКуртка с передней застёжкой.")
+    edit_first = initial.reply_markup.inline_keyboard[0][1].callback_data
+    await dispatcher.feed_update(bot, callback(20, edit_first))
+    await dispatcher.feed_update(bot, message(
+        21, 120, text="Сделай короче", reply_to_message=quoted(text=session.outbound[-1].text),
+    ))
+    await dispatcher.feed_update(bot, callback(22, confirmation(session.outbound[-1])))
+    size = session.outbound[-1]
+    assert size.text.startswith("Введите размер")
+    assert session.uploaded
     item_id = (await db.get_conversation(OWNER)).item_id
     await dispatcher.feed_update(bot, message(
         4, 102, text="L", reply_to_message=quoted(text=size.text),
@@ -43,7 +51,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     ))
     price = session.outbound[-1].text
     assert price.startswith("Введите цену (рекомендуемая - 2500.00 ₽)")
-    assert not session.uploaded
+    assert len(session.uploaded) == 1
     assert (await db.get_preliminary_draft(await db.get(item_id))).price is None
 
     await dispatcher.emit_shutdown()
@@ -51,11 +59,14 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     await dispatcher.feed_update(bot, message(
         6, 104, text="2190,50", reply_to_message=quoted(text=price),
     ))
-    card = session.outbound[-1]
-    assert session.outbound[-2].text == "1 фото обработано"
-    assert session.outbound[-2].reply_markup is None
-    approve_old, edit = [button.callback_data for button in card.reply_markup.inline_keyboard[0]]
-    assert "Цена — 2190.50 ₽" in card.text
+    card, approval = session.outbound[-2:]
+    assert approval.text == "Подтвердить и добавить в очередь?"
+    assert approval.reply_markup.inline_keyboard[0][0].text == "Да"
+    approve_old = confirmation(approval)
+    edit = card.reply_markup.inline_keyboard[0][1].callback_data
+    assert card.text == "Куртка\nКуртка на застёжке.\n\nРазмер: L\nСостояние: Б/у\nЦена: 2190.50 ₽"
+    editor.rewrite.return_value = ListingCopy(title="Куртка", main="Куртка с застёжкой.")
+
     with db.transaction(write=False) as con:
         assert con.execute("SELECT COUNT(*) FROM queue_entries").fetchone()[0] == 0
 
@@ -65,13 +76,9 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     await dispatcher.feed_update(bot, message(
         8, 105, text="Сделай короче", reply_to_message=quoted(text=prompt),
     ))
-    card = session.outbound[-1]
-    assert "Куртка на застёжке." in card.text
-    assert "Цена — 2190.50 ₽" in card.text
-    assert "Размер — L" in card.text
-    assert "Состояние — Б/у" in card.text
-    assert "Ключевые слова — куртка" in card.text
-    approve = confirmation(card)
+    card, approval = session.outbound[-2:]
+    assert card.text == "Куртка\nКуртка с застёжкой.\n\nРазмер: L\nСостояние: Б/у\nЦена: 2190.50 ₽"
+    approve = confirmation(approval)
 
     await dispatcher.feed_update(bot, callback(9, approve_old))
     assert "Объявление изменилось" in session.outbound[-1].text
@@ -84,7 +91,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     assert (await db.get(item_id)).status == ItemStatus.QUEUED
     draft = await db.get_draft(item_id)
     assert draft.price == Decimal("2190.50")
-    assert draft.description.startswith("Куртка на застёжке.")
+    assert draft.description.startswith("Куртка с застёжкой.")
     with db.transaction(write=False) as con:
         assert con.execute("SELECT COUNT(*) FROM queue_entries").fetchone()[0] == 1
         assert con.execute("SELECT COUNT(*) FROM reminder_jobs").fetchone()[0] == 1
@@ -95,7 +102,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     open_card, publish = menu.reply_markup.inline_keyboard[0]
     assert publish.text == "Опубликовано"
     await dispatcher.feed_update(bot, callback(14, open_card.callback_data))
-    assert "Куртка на застёжке." in session.outbound[-1].text
+    assert "Куртка с застёжкой." in session.outbound[-1].text
     assert confirmation(session.outbound[-1]) == publish.callback_data
     await dispatcher.feed_update(bot, callback(15, publish.callback_data, user=999))
     assert await db.get_publication(OWNER, item_id) is None
@@ -121,7 +128,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
         assert con.execute("SELECT COUNT(*) FROM publications").fetchone()[0] == 1
     await dispatcher.feed_update(bot, message(18, 107, text="/queue"))
     assert session.outbound[-1].text == "Очередь пуста."
-    editor.rewrite.assert_awaited_once()
+    assert editor.rewrite.await_count == 2
     search.search.assert_awaited_once()
 
 
@@ -146,6 +153,6 @@ async def test_openrouter_credit_failure_explains_how_to_resume_without_uploadin
     await dispatcher.emit_shutdown()
     dispatcher, _ = restart(vision=recovered)
     await dispatcher.feed_update(bot, message(4, 102, text=f"/listing {item_id}"))
-    await wait_for(session, "Введите размер")
+    await wait_for(session, "Куртка\nКуртка с передней застёжкой.")
     assert session.requested == ["item"]
-    assert not session.uploaded
+    assert session.uploaded

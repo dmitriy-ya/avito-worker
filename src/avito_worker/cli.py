@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
             return code
         if args.command in ("db", "item", "stage"):
             return run_storage(args, settings)
-        configure_logging()
+        configure_logging(settings.data_dir / "logs" if args.command == "bot" else None)
         if args.command == "runtime-check":
             if args.seconds is not None and (args.seconds <= 0 or args.seconds > 86400):
                 parser.error("--seconds must be in (0, 86400]")

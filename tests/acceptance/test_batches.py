@@ -126,33 +126,42 @@ async def test_batch_of_thirty_reviews_and_creates_distinct_numbered_listings(te
     assert batch.proposal.unassigned == [30]
     await dispatcher.feed_update(bot, callback(39, correct_confirm))
     assert (await db.get_batch(OWNER, batch_id)).children == batch.children
-    first_prompt = await wait_for(session, "Размер по бирке: M")
-    question = await wait_for(session, f"Вещь 2\nID вещи: {batch.children[2]}")
-    assert str(batch.children[1]) in first_prompt.text
-    assert first_prompt.text.startswith("Опишите состояние")
-    assert str(batch.children[2]) in question.text
-    assert question.text.startswith("Введите размер")
+    first_card = await wait_for(session, "Вещь 1\nКуртка")
+    second_card = await wait_for(session, "Вещь 2\nКуртка")
+    summary = await wait_for(session, "29 фото обработаны")
+    assert session.outbound.index(summary) < session.outbound.index(first_card)
+    assert session.outbound.index(first_card) < session.outbound.index(second_card)
+    for card in (first_card, second_card):
+        assert [button.text for button in card.reply_markup.inline_keyboard[0]] == [
+            "Уточнить", "Редактировать",
+        ]
+    assert not any(isinstance(reply.reply_markup, ForceReply)
+                   for reply in (first_card, second_card))
     assert batch.proposal.excluded_numbers == [29]
     assert batch.excluded == [29]
-    assert isinstance(question.reply_markup, ForceReply)
     assert vision.group_calls == 1
     assert len(vision.recognition_calls) == 2
 
     first, second = [await db.get(batch.children[group]) for group in (1, 2)]
-    assert first.status == ItemStatus.NEEDS_INPUT
-    assert second.status == ItemStatus.NEEDS_INPUT
+    assert first.status == second.status == ItemStatus.PRELIMINARY
     assert [await store.read(photo.original_path) for photo in second.photos] == [
         session.files[f"synthetic-{number}"] for number in range(18, 31) if number != 29
     ]
     assert len((await db.get(batch_id)).photos) == 30
-    assert await db.get_preliminary_draft(second) is None
+    albums = [request for request in session.outbound[session.outbound.index(summary):]
+              if isinstance(request, SendMediaGroup)]
+    assert [len(album.media) for album in albums] == [10, 7, 10, 2]
+    assert all(entry.type == "document" for album in albums for entry in album.media)
 
     await dispatcher.emit_shutdown()
     dispatcher, db = restart(vision=vision)
     await dispatcher.feed_update(bot, message(40, 134, text="/batch_status"))
-    assert "нужны размер или состояние" in session.outbound[-1].text
+    assert "готово к уточнению или подтверждению" in session.outbound[-1].text
+    await dispatcher.feed_update(bot, callback(49, confirmation(second_card)))
+    question = session.outbound[-1].text
+    assert question.startswith("Введите размер")
     await dispatcher.feed_update(bot, message(
-        41, 135, text="L", reply_to_message=quoted(text=question.text),
+        41, 135, text="L", reply_to_message=quoted(text=question),
     ))
     condition_prompt = session.outbound[-1]
     assert condition_prompt.text.startswith("Опишите состояние")
@@ -161,40 +170,28 @@ async def test_batch_of_thirty_reviews_and_creates_distinct_numbered_listings(te
         reply_to_message=quoted(text=condition_prompt.text),
     ))
     result = await db.get(second.id)
-    assert result.status == ItemStatus.PRELIMINARY
     assert result.facts["size"].value == "L"
     assert result.facts["size"].confirmed_by_user
     draft = await db.get_preliminary_draft(result)
-    assert draft.description.split("\n\n") == [
-        "Куртка с передней застёжкой.",
-        "Размер — L",
-        "Состояние — Б/у, следы носки на манжете",
-        "Ключевые слова — куртка, верхняя одежда",
-    ]
+    assert draft.description == (
+        "Куртка с передней застёжкой.\n\nРазмер: L\nСостояние: Б/у, следы носки на манжете"
+    )
     price_question = session.outbound[-1].text
     assert price_question.startswith("Введите цену\n")
     assert draft.price is None
     await dispatcher.feed_update(bot, message(
-        43, 137, text="S", reply_to_message=quoted(text=question.text),
+        43, 137, text="S", reply_to_message=quoted(text=question),
     ))
     assert await db.get(second.id) == result
-    assert len(vision.recognition_calls) == 2
     await dispatcher.feed_update(bot, message(
         45, 139, text="2500", reply_to_message=quoted(text=price_question),
     ))
-    albums = [request for request in session.outbound[-4:-2] if isinstance(request, SendMediaGroup)]
-    assert [len(album.media) for album in albums] == [10, 2]
-    assert all(entry.type == "document" for album in albums for entry in album.media)
-    assert session.outbound[-2].text == "12 фото обработано"
-    assert [button.text for button in session.outbound[-1].reply_markup.inline_keyboard[0]] == [
-        "Подтвердить", "Редактировать",
-    ]
-    await dispatcher.feed_update(bot, message(
-        44, 138, text="Хорошее", reply_to_message=quoted(text=first_prompt.text),
-    ))
-    first = await db.get(first.id)
-    assert first.status == ItemStatus.PRELIMINARY
-    assert "Размер — M" in (await db.get_preliminary_draft(first)).description
+    assert session.outbound[-2].text.endswith("Цена: 2500 ₽")
+    assert session.outbound[-1].text == "Подтвердить и добавить в очередь?"
+    assert session.outbound[-1].reply_markup.inline_keyboard[0][0].text == "Да"
+    await dispatcher.feed_update(bot, callback(50, confirmation(first_card)))
+    assert session.outbound[-1].text.startswith("Введите размер")
+    assert "Размер по бирке: M" in session.outbound[-1].text
     assert len(vision.recognition_calls) == 2
 
 
@@ -229,7 +226,9 @@ async def test_single_item_asks_for_size_once_and_accepts_unknown(telegram):
     session.files["one"] = fixture_image("red")
     await dispatcher.feed_update(bot, message(2, 101, document=file("one")))
     await dispatcher.feed_update(bot, callback(3, done))
-    question = await wait_for(session, "Введите размер")
+    card = await wait_for(session, "Куртка\nКуртка с передней застёжкой.")
+    await dispatcher.feed_update(bot, callback(19, confirmation(card)))
+    question = session.outbound[-1]
     await dispatcher.feed_update(bot, message(
         4, 102, text="не знаю", reply_to_message=quoted(text=question.text),
     ))
@@ -242,8 +241,8 @@ async def test_single_item_asks_for_size_once_and_accepts_unknown(telegram):
     assert item.status == ItemStatus.PRELIMINARY
     assert item.facts["size"].value is None
     draft = await db.get_preliminary_draft(item)
-    assert "Размер — неизвестен" in draft.description
-    assert "Состояние — Хорошее" in draft.description
+    assert "Размер: не указано" in draft.description
+    assert "Состояние: Хорошее" in draft.description
     await dispatcher.feed_update(bot, message(
         6, 104, text=f"/estimate {item_id}\n"
         "расходы 2100 400 150 500\n"
@@ -266,8 +265,8 @@ async def test_single_item_asks_for_size_once_and_accepts_unknown(telegram):
     corrected = await db.get(item_id)
     edited = await db.get_preliminary_draft(corrected)
     assert corrected.facts["size"].confirmed_by_user
-    assert "Размер — S" in edited.description
-    assert "Состояние — Хорошее" in edited.description
+    assert "Размер: S" in edited.description
+    assert "Состояние: Хорошее" in edited.description
     assert edited.price is None
     await dispatcher.feed_update(bot, message(10, 108, text=fix))
     assert await db.get(item_id) == corrected
@@ -288,7 +287,9 @@ async def test_single_listing_upload_omits_unrelated_photo_but_keeps_original(te
     await dispatcher.feed_update(bot, message(2, 101, document=file("item")))
     await dispatcher.feed_update(bot, message(3, 102, document=file("unrelated")))
     await dispatcher.feed_update(bot, callback(4, done))
-    question = await wait_for(session, "Введите размер")
+    card = await wait_for(session, "Куртка\nКуртка с передней застёжкой.")
+    await dispatcher.feed_update(bot, callback(19, confirmation(card)))
+    question = session.outbound[-1]
     await dispatcher.feed_update(bot, message(
         5, 103, text="M", reply_to_message=quoted(text=question.text),
     ))
@@ -302,6 +303,6 @@ async def test_single_listing_upload_omits_unrelated_photo_but_keeps_original(te
     draft = await db.get_preliminary_draft(item)
     assert draft.photo_ids == [item.photos[0].id]
     assert await store.read(item.photos[1].original_path) == session.files["unrelated"]
-    assert isinstance(session.outbound[-3], SendDocument)
+    assert any(isinstance(reply, SendDocument) for reply in session.outbound)
     assert session.uploaded[-1] == [await store.read(item.photos[0].processed_path)]
     await dispatcher.emit_shutdown()

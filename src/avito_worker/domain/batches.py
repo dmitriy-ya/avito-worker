@@ -1,11 +1,12 @@
 """Versioned photo layouts and preliminary listing text."""
 
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from avito_worker.domain.models import Contract
+from avito_worker.domain.models import Contract, Fact
 
 MAX_BATCH_PHOTOS = 30
 
@@ -57,6 +58,21 @@ class PreliminaryDraft(Contract):
     description: str
     photo_ids: list[UUID]
     price: Decimal | None = Field(default=None, gt=0)
+    main: str | None = None
+    detail_step: Literal["size", "condition", "price"] | None = None
+
+    @property
+    def main_text(self) -> str:
+        return self.main if self.main is not None else self.description.partition("\n\n")[0]
+
+    def is_ready(self, facts: dict[str, Fact]) -> bool:
+        if self.price is None or self.detail_step is not None:
+            return False
+        # Older priced drafts were finalized under the previous clarification flow.
+        return self.main is None or all(
+            (fact := facts.get(field)) is not None and fact.confirmed_by_user
+            for field in ("size", "condition")
+        )
 
 
 class ListingCopy(BaseModel):

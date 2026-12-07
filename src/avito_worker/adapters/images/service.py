@@ -72,11 +72,11 @@ class PhotoStageService:
         try:
             payload = await segmenter.segment(jpeg)
         except SegmentationUnavailable:
-            logger.warning("Background segmentation failed; keeping local result")
+            logger.warning("cloud_mask_unavailable")
             return None
         mask = await asyncio.to_thread(self.processor.read_cloud_mask, payload, size)
         if mask is None:
-            logger.warning("Ignoring invalid cloud foreground mask")
+            logger.warning("cloud_mask_invalid")
             return None
         mask.close()
         return await self.store.write_processed(item_id, name, payload)

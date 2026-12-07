@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -18,6 +19,7 @@ from avito_worker.domain.errors import (
 from avito_worker.domain.models import Item, StageName, StageRun
 from avito_worker.domain.recognition import RecognitionError
 
+logger = logging.getLogger(__name__)
 
 class PipelineRepository(ItemRepository, StageRepository, Protocol):
     """Storage needed to capture the item snapshot and manage stage attempts."""
@@ -84,7 +86,9 @@ class Pipeline:
             force=force,
         )
         if claimed.status == "succeeded":
+            logger.info("stage_reused", extra={"stage_name": stage})
             return claimed
+        logger.info("stage_started", extra={"stage_name": stage})
         try:
             output = await implementation.execute(
                 StageInput(item, json.loads(inputs)["parameters"], dependencies)
@@ -100,12 +104,21 @@ class Pipeline:
             await self.repository.finish_run(claimed, error_code="not_implemented")
             raise
         except MissingRequiredDataError:
+            logger.warning(
+                "stage_failed", extra={"stage_name": stage, "result_code": "missing_required_data"},
+            )
             return await self.repository.finish_run(claimed, error_code="missing_required_data")
         except RecognitionError as error:
+            logger.warning("stage_failed", extra={"stage_name": stage, "result_code": error.code})
             return await self.repository.finish_run(claimed, error_code=error.code)
         except Exception:
+            logger.warning(
+                "stage_failed", extra={"stage_name": stage, "result_code": "stage_failed"},
+            )
             return await self.repository.finish_run(claimed, error_code="stage_failed")
-        return await self.repository.finish_run(claimed, output_path=str(path))
+        saved = await self.repository.finish_run(claimed, output_path=str(path))
+        logger.info("stage_completed", extra={"stage_name": stage})
+        return saved
 
 
 async def run_stage(

@@ -1,5 +1,6 @@
 """Telegram controls for reviewing, editing and confirming a photo batch."""
 
+import logging
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from avito_worker.domain.models import Item, ItemStatus
 from avito_worker.domain.recognition import RecognitionError
 
 _CONFIRM_PREFIX = "batch:confirm:"
+logger = logging.getLogger(__name__)
 SheetRenderer = Callable[[Batch, Item], Awaitable[bytes]]
 
 
@@ -70,7 +72,7 @@ def register(
             statuses = {
                 ItemStatus.PROCESSING: "в обработке",
                 ItemStatus.NEEDS_INPUT: "нужны размер или состояние",
-                ItemStatus.PRELIMINARY: "нужна цена или подтверждение",
+                ItemStatus.PRELIMINARY: "готово к уточнению или подтверждению",
                 ItemStatus.QUEUED: "в очереди",
                 ItemStatus.PUBLISHED: "опубликована",
             }
@@ -85,8 +87,7 @@ def register(
                 if item.status == ItemStatus.PROCESSING:
                     pending.append((group, item))
             await message.answer("\n".join(lines))
-            for group, item in pending:
-                listings.start(message, item, group)
+            listings.start_many(message, pending)
             return
         try:
             if batch.proposal is None and service.grouper is not None:
@@ -98,11 +99,13 @@ def register(
                 "После настройки откройте /batch_status.",
             )
         except RecognitionError as error:
+            logger.warning("batch_recognition_failed", extra={"result_code": error.code})
             reason = recognition_problem(error, "Не удалось распределить фото.")
             await message.answer(f"{reason} Повторить: /batch_status")
         except StaleRevisionError:
             await message.answer("Не удалось распределить фото. Повторить: /batch_status")
         else:
+            logger.info("batch_recognition_completed")
             await show_layout(message, batch, source)
 
     @router.message(F.text, Command("batch_status"))
@@ -188,9 +191,11 @@ def register(
                 f"Подтверждено вещей: {len(confirmed.children)}. "
                 f"Проверяю фото каждой вещи.\n/batch_status {item_id}",
             )
-            for group, child_id in sorted(confirmed.children.items()):
-                item = await service.repo.get(child_id)
-                listings.start(callback.message, item, group)
+            items = [
+                (group, await service.repo.get(child_id))
+                for group, child_id in sorted(confirmed.children.items())
+            ]
+            listings.start_many(callback.message, items)
 
     async def on_finished(message: Message, item: Item) -> None:
         found = await service.find(message.chat.id, item.id)

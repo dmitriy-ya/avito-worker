@@ -94,7 +94,7 @@ def register(
                 draft, paths = await queue_repo.queued_package(callback.from_user.id, queue_id)
                 await send_photo_files(message, store, paths)
                 await message.answer(
-                    f"{draft.title}\n\n{draft.description}\n\nЦена — {draft.price:f} ₽",
+                    f"{draft.title}\n{draft.description}\nЦена: {draft.price:f} ₽",
                     reply_markup=InlineKeyboardMarkup(
                         inline_keyboard=[[_published_button(queue_id)]],
                     ),
