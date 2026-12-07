@@ -95,6 +95,7 @@ def configure_photo_router(
 
     async def show_previews(
         message: Message, item: Item, photo_ids: list[UUID] | None = None,
+        *, manual: bool = False,
     ) -> Item | None:
         if item.status == ItemStatus.PROCESSING and recognition_running(item.id):
             await message.answer(f"Идёт анализ вещи. Повторите после него: {_resume_text(item.id)}")
@@ -125,15 +126,10 @@ def configure_photo_router(
                 reply_markup=_controls(result),
             )
             return None
-        text = "Квадратные фото готовы. Яркость и контраст скорректированы."
-        if settings.background_mode == "photoroom":
-            intact = sum(
-                photo.id in selected and not photo.transform["background_replaced"]
-                for photo in result.photos
-            )
-            if intact:
-                text += f" Исходный фон сохранён на {intact} фото."
-        await message.answer(f"{text}\n{_resume_text(item.id)}", reply_markup=_controls(result))
+        await message.answer(
+            f"{len(paths)} фото обработано",
+            reply_markup=_controls(result) if manual else None,
+        )
         return result
 
     @router.message(F.text, Command("photos"))
@@ -147,7 +143,7 @@ def configure_photo_router(
         if item is None:
             await message.answer("Карточка не найдена или сбор фото ещё не завершён.")
             return
-        await show_previews(message, item)
+        await show_previews(message, item, manual=True)
 
     @router.callback_query(F.data.startswith(_PREFIX))
     async def use_controls(callback: CallbackQuery) -> None:

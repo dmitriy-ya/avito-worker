@@ -14,7 +14,7 @@ from aiogram.types import (
 )
 
 from avito_worker.adapters.telegram.handlers import intake
-from avito_worker.adapters.telegram.handlers.listings import ListingMessages
+from avito_worker.adapters.telegram.handlers.listings import ListingMessages, recognition_problem
 from avito_worker.application.batches import BatchService
 from avito_worker.domain.batches import Batch
 from avito_worker.domain.errors import FeatureNotImplementedError, StaleRevisionError
@@ -97,7 +97,10 @@ def register(
                 "Фото сохранены. Для группировки нужен настроенный режим AI. "
                 "После настройки откройте /batch_status.",
             )
-        except (RecognitionError, StaleRevisionError):
+        except RecognitionError as error:
+            reason = recognition_problem(error, "Не удалось распределить фото.")
+            await message.answer(f"{reason} Повторить: /batch_status")
+        except StaleRevisionError:
             await message.answer("Не удалось распределить фото. Повторить: /batch_status")
         else:
             await show_layout(message, batch, source)

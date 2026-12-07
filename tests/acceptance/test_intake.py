@@ -166,7 +166,7 @@ async def test_album_and_document_survive_restart_and_finish_is_idempotent(teleg
     done = callback(8, button)
     await dispatcher.feed_update(bot, done)
     assert "Фото сохранено: 3" in session.outbound[-3].text
-    assert "Квадратные фото готовы" in session.outbound[-1].text
+    assert session.outbound[-1].text == "3 фото обработано"
     item = await db.get(item_id)
     assert item.status == ItemStatus.PROCESSING
     assert item.revision == 6
@@ -344,17 +344,20 @@ async def test_photo_processing_is_automatic_and_original_survives_restart(teleg
     session.files["sample"] = original
     await dispatcher.feed_update(bot, message(2, 101, document=file("sample")))
     await dispatcher.feed_update(bot, callback(3, done))
-    keyboard = {
-        button.text: button.callback_data
-        for row in session.outbound[-1].reply_markup.inline_keyboard for button in row
-    }
-    assert set(keyboard) == {"Оригинал"}
+    assert session.outbound[-1].text == "1 фото обработано"
+    assert session.outbound[-1].reply_markup is None
     assert isinstance(session.outbound[-2], SendDocument)
     with Image.open(BytesIO(session.uploaded[-1][0])) as preview:
         assert preview.size == (1600, 1600)
     before = await db.get(item_id)
 
     dispatcher, db = restart()
+    await dispatcher.feed_update(bot, message(7, 103, text=f"/photos {item_id}"))
+    keyboard = {
+        button.text: button.callback_data
+        for row in session.outbound[-1].reply_markup.inline_keyboard for button in row
+    }
+    assert set(keyboard) == {"Оригинал"}
     await dispatcher.feed_update(bot, callback(4, keyboard["Оригинал"], user=999))
     assert session.uploaded[-1] != [original]
     await dispatcher.feed_update(bot, callback(5, keyboard["Оригинал"]))
@@ -368,7 +371,7 @@ async def test_photo_processing_is_automatic_and_original_survives_restart(teleg
     assert transform["applied_contrast"] > 100
 
     await dispatcher.feed_update(bot, message(6, 102, text=f"/photos {item_id}"))
-    assert "Яркость и контраст скорректированы" in session.outbound[-1].text
+    assert session.outbound[-1].text == "1 фото обработано"
     with Image.open(BytesIO(session.uploaded[-1][0])) as preview:
         assert preview.size == (1600, 1600)
     assert await db.get(item_id) == before

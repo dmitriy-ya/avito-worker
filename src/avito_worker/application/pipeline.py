@@ -16,6 +16,7 @@ from avito_worker.domain.errors import (
     StaleRevisionError,
 )
 from avito_worker.domain.models import Item, StageName, StageRun
+from avito_worker.domain.recognition import RecognitionError
 
 
 class PipelineRepository(ItemRepository, StageRepository, Protocol):
@@ -100,6 +101,8 @@ class Pipeline:
             raise
         except MissingRequiredDataError:
             return await self.repository.finish_run(claimed, error_code="missing_required_data")
+        except RecognitionError as error:
+            return await self.repository.finish_run(claimed, error_code=error.code)
         except Exception:
             return await self.repository.finish_run(claimed, error_code="stage_failed")
         return await self.repository.finish_run(claimed, output_path=str(path))

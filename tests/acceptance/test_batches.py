@@ -185,6 +185,7 @@ async def test_batch_of_thirty_reviews_and_creates_distinct_numbered_listings(te
     albums = [request for request in session.outbound[-4:-2] if isinstance(request, SendMediaGroup)]
     assert [len(album.media) for album in albums] == [10, 2]
     assert all(entry.type == "document" for album in albums for entry in album.media)
+    assert session.outbound[-2].text == "12 фото обработано"
     assert [button.text for button in session.outbound[-1].reply_markup.inline_keyboard[0]] == [
         "Подтвердить", "Редактировать",
     ]

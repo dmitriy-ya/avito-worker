@@ -34,6 +34,18 @@ _EDIT_PROMPT = "Опишите, что изменить"
 _ACTION_PREFIX = "list:"
 SendPhotos = Callable[[Message, Item, list[UUID]], Awaitable[Item | None]]
 
+_PROVIDER_ERRORS = {
+    "insufficient_credits": "Недостаточно кредитов OpenRouter. Проверьте баланс и лимит ключа.",
+    "invalid_credentials": "OpenRouter отклонил ключ. Проверьте его и перезапустите бота.",
+    "rate_limited": "OpenRouter ограничил частоту запросов. Повторите чуть позже.",
+    "provider_timeout_or_connection": "Сервис распознавания не ответил вовремя.",
+    "provider_rejected_request": "Сервис отклонил запрос. Проверьте настройки модели.",
+}
+
+
+def recognition_problem(error: RecognitionError, default: str) -> str:
+    return _PROVIDER_ERRORS.get(error.code, default)
+
 
 def _prompt_context(prompt: Message, bot_id: int) -> tuple[UUID, int]:
     if prompt.from_user is None or prompt.from_user.id != bot_id or not prompt.text:
@@ -89,8 +101,7 @@ class ListingMessages:
                 hint = f"Размер по бирке: {size.value}.\n"
             await message.answer(
                 f"{prompt}\n{heading}ID вещи: {item.id}\nВерсия: {item.revision}\n{hint}"
-                "Ответьте на это сообщение. Можно написать «не знаю»."
-                f"\nФото: /photos {item.id}",
+                "Ответьте на это сообщение. Можно написать «не знаю».",
                 reply_markup=ForceReply(input_field_placeholder=prompt),
             )
             return
@@ -98,12 +109,11 @@ class ListingMessages:
         if draft is None:
             await message.answer("Для этой карточки пока нет предварительного текста.")
             return
-        copy = f"{draft.title}\n\n{draft.description}\n\nФото: {len(draft.photo_ids)}"
         if draft.price is None:
-            await message.answer(f"{heading}Предварительный текст\n\n{copy}")
             await self.ask_price(message, item, heading)
             return
 
+        copy = f"{draft.title}\n\n{draft.description}"
         shown = await self.send_photos(message, item, draft.photo_ids) if self.send_photos else item
         if shown is None:
             await message.answer(
@@ -112,7 +122,7 @@ class ListingMessages:
             return
         ref = f"{shown.id.hex}:{shown.revision}"
         await message.answer(
-            f"{heading}Черновик объявления\n\n{copy}\nЦена — {draft.price:f} ₽"
+            f"{heading}{copy}\n\nЦена — {draft.price:f} ₽"
             "\n\nПодтвердите, чтобы добавить в очередь напоминаний.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Подтвердить", callback_data=f"{_ACTION_PREFIX}a:{ref}"),
@@ -141,8 +151,9 @@ class ListingMessages:
                             "На фото не найдена вещь для объявления. Исходники сохранены.",
                         )
                     else:
+                        reason = recognition_problem(error, "Подготовку вещи не удалось завершить.")
                         await message.answer(
-                            f"Подготовку вещи не удалось завершить. Повторить: /listing {item.id}",
+                            f"{reason}\nПовторить: /listing {item.id}",
                         )
                     return
                 except (RuntimeError, StaleRevisionError, OSError):

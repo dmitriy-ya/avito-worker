@@ -95,7 +95,7 @@ class PreliminaryListings:
             raise FeatureNotImplementedError("Recognition requires live vision")
         run = await self.pipeline.run_stage(item.id, StageName.RECOGNITION)
         if not run.output_path or run.status != "succeeded":
-            raise RecognitionError("recognition_failed")
+            raise RecognitionError(run.error_code or "recognition_failed")
         snapshot_bytes = await self.artifacts.read(run.output_path)
         snapshot = RecognitionSnapshot.model_validate_json(snapshot_bytes)
         if len(set(snapshot.excluded_photo_ids)) == len(item.photos):

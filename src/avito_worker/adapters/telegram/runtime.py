@@ -98,15 +98,17 @@ def build_dispatcher(
         return await render_batch_sheet(batch, item, store, preview_processor)
 
     async def prepare_single(message: Message, item: Item) -> None:
-        prepared = await show_previews(message, item)
-        if prepared is not None and vision is not None:
-            listing_messages.start(message, prepared)
+        if vision is not None:
+            listing_messages.start(message, item)
+        else:
+            await show_previews(message, item)
 
     on_batch_finished = batches.register(router, batch_service, listing_messages, make_sheet)
     intake.register(
         router, service,
         on_finished=on_finished or prepare_single,
         on_batch_finished=on_batch_finished,
+        quiet_single_finish=vision is not None and on_finished is None,
     )
     listings.register(router, listing_messages, market_search or build_search_provider(settings))
     queue.register(router, db, store, listing_messages.policy.timezone)

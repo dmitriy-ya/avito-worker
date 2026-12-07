@@ -63,6 +63,7 @@ def register(
     *,
     on_finished: FinishedHandler | None = None,
     on_batch_finished: FinishedHandler | None = None,
+    quiet_single_finish: bool = False,
 ) -> None:
     @router.message(F.text, Command("status"))
     async def status_command(message: Message, event_update: Update) -> None:
@@ -147,6 +148,7 @@ def register(
         if result.finished and finished_handler is None:
             await callback.message.answer(f"{result.text} Подготовка объявления пока недоступна.")
             return
-        await reply(callback.message, result)
+        if not (quiet_single_finish and result.finished and not result.batch):
+            await reply(callback.message, result)
         if result.finished and result.item is not None and finished_handler is not None:
             await finished_handler(callback.message, result.item)

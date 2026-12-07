@@ -8,6 +8,7 @@ from test_intake import telegram as telegram
 
 from avito_worker.domain.batches import GroupingProposal, ListingCopy
 from avito_worker.domain.models import Comparable, ItemStatus
+from avito_worker.domain.recognition import RecognitionError
 
 
 async def test_price_reply_edit_and_revision_specific_queue_survive_restart(telegram):
@@ -31,6 +32,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     await dispatcher.feed_update(bot, message(2, 101, document=file("item")))
     await dispatcher.feed_update(bot, callback(3, finish))
     size = await wait_for(session, "Введите размер")
+    assert not session.uploaded
     item_id = (await db.get_conversation(OWNER)).item_id
     await dispatcher.feed_update(bot, message(
         4, 102, text="L", reply_to_message=quoted(text=size.text),
@@ -41,6 +43,7 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     ))
     price = session.outbound[-1].text
     assert price.startswith("Введите цену (рекомендуемая - 2500.00 ₽)")
+    assert not session.uploaded
     assert (await db.get_preliminary_draft(await db.get(item_id))).price is None
 
     await dispatcher.emit_shutdown()
@@ -49,6 +52,8 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
         6, 104, text="2190,50", reply_to_message=quoted(text=price),
     ))
     card = session.outbound[-1]
+    assert session.outbound[-2].text == "1 фото обработано"
+    assert session.outbound[-2].reply_markup is None
     approve_old, edit = [button.callback_data for button in card.reply_markup.inline_keyboard[0]]
     assert "Цена — 2190.50 ₽" in card.text
     with db.transaction(write=False) as con:
@@ -118,3 +123,29 @@ async def test_price_reply_edit_and_revision_specific_queue_survive_restart(tele
     assert session.outbound[-1].text == "Очередь пуста."
     editor.rewrite.assert_awaited_once()
     search.search.assert_awaited_once()
+
+
+async def test_openrouter_credit_failure_explains_how_to_resume_without_uploading_again(telegram):
+    bot, session, _, restart = telegram
+    recovered = FakeVision(GroupingProposal(groups=[[1]], unassigned=[]))
+    vision = FakeVision(recovered.proposal)
+    vision.recognize = AsyncMock(side_effect=RecognitionError("insufficient_credits"))
+    dispatcher, db = restart(vision=vision)
+    await dispatcher.feed_update(bot, message(1, 100, text="/new"))
+    finish = confirmation(session.outbound[-1])
+    item_id = (await db.get_conversation(OWNER)).item_id
+    session.files["item"] = fixture_image("red")
+    await dispatcher.feed_update(bot, message(2, 101, document=file("item")))
+    await dispatcher.feed_update(bot, callback(3, finish))
+
+    problem = await wait_for(session, "Недостаточно кредитов OpenRouter")
+    assert f"/listing {item_id}" in problem.text
+    assert (await db.get(item_id)).status == ItemStatus.PROCESSING
+    assert not session.uploaded
+
+    await dispatcher.emit_shutdown()
+    dispatcher, _ = restart(vision=recovered)
+    await dispatcher.feed_update(bot, message(4, 102, text=f"/listing {item_id}"))
+    await wait_for(session, "Введите размер")
+    assert session.requested == ["item"]
+    assert not session.uploaded
