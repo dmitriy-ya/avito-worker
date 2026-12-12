@@ -12,10 +12,14 @@ BG = (243, 243, 241)
 
 class Studio:
     def __init__(self, weights: Path):
-        digest = hashlib.md5(weights.read_bytes()).hexdigest()
-        self.biref = digest == "4fab47adc4ff364be1713e97b7e66334"
+        with weights.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "md5").hexdigest()
+        self.biref = digest in {
+            "4fab47adc4ff364be1713e97b7e66334",
+            "7a35a0141cbbc80de11d9c9a28f52697",
+        }
         if not self.biref and digest != "fc16ebd8b0c10d971d3513d564d01e29":
-            raise ValueError("Unexpected IS-Net weights")
+            raise ValueError("Unexpected segmentation weights")
         config = ort.SessionOptions()
         config.intra_op_num_threads = 4
         self.model = ort.InferenceSession(str(weights), config, providers=["CPUExecutionProvider"])
