@@ -17,6 +17,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2", "ruff>=0.8,<1"]
+study = [
+    "numpy>=2,<3",
+    "onnxruntime>=1.20,<2",
+    "pillow-heif>=1,<2",
+]
 
 [project.scripts]
 avito-worker = "avito_worker.cli:main"

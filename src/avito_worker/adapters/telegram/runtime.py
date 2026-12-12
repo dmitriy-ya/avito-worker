@@ -16,7 +16,9 @@ from avito_worker.adapters.ai.openai_client import OpenAIRecognizer, build_clien
 from avito_worker.adapters.ai.openrouter_client import build_openrouter
 from avito_worker.adapters.ai.vision_inputs import VisionImages
 from avito_worker.adapters.images.batch_sheet import render_batch_sheet
+from avito_worker.adapters.images.photoroom import build_segmentation
 from avito_worker.adapters.images.pillow_processor import build_image_processor
+from avito_worker.adapters.images.service import PhotoStageService
 from avito_worker.adapters.images.validation import (
     ImageInspector,
     InvalidImageError,
@@ -90,8 +92,17 @@ def build_dispatcher(
         editor=editor, stylist=stylist, examples=examples,
         style_variant=settings.style_variant,
     )
-    photo_router, show_previews, prepare_photos = photos.configure_photo_router(
-        settings, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
+    preview_processor = build_image_processor(
+        max_file_bytes=settings.max_photo_file_bytes,
+        max_pixels=settings.max_photo_pixels,
+    )
+
+    photo_stage = PhotoStageService(
+        db, store, preview_processor,
+        segmenter=build_segmentation(settings, UsageMeter(db.record_api_usage)),
+    )
+    photo_router, show_previews = photos.configure_photo_router(
+        photo_stage, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
     )
 
     async def send_files(message: Message, paths: list[str]) -> None:
@@ -100,12 +111,7 @@ def build_dispatcher(
     listing_messages = listings.ListingMessages(preliminary, QueuePolicy(
         timezone=ZoneInfo(settings.timezone), hours=tuple(settings.reminder_hours),
         days=settings.planning_days, daily_limit=settings.daily_listing_limit,
-    ), prepare_photos, send_files)
-    preview_processor = build_image_processor(
-        max_file_bytes=settings.max_photo_file_bytes,
-        max_pixels=settings.max_photo_pixels,
-    )
-
+    ), photo_stage.apply, send_files)
     async def make_sheet(batch: Batch, item: Item) -> bytes:
         return await render_batch_sheet(batch, item, store, preview_processor)
 

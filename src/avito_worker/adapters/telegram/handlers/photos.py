@@ -18,14 +18,10 @@ from aiogram.types import (
 )
 from aiohttp import ClientError
 
-from avito_worker.adapters.images.photoroom import build_segmentation
-from avito_worker.adapters.images.pillow_processor import build_image_processor
 from avito_worker.adapters.images.service import PhotoStageService
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Database
 from avito_worker.adapters.telegram.access import OwnerGuard
-from avito_worker.application.api_usage import UsageMeter
-from avito_worker.config import Settings
 from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
 
@@ -33,7 +29,6 @@ _PREFIX = "photos:"
 _MAX_ALBUM = 10
 _EDITABLE = {ItemStatus.PROCESSING, ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}
 PreviewHandler = Callable[[Message, Item, list[UUID] | None], Awaitable[Item | None]]
-PhotoPreparer = Callable[[Item, list[UUID]], Awaitable[Item]]
 
 
 class StoredPhoto(InputFile):
@@ -72,20 +67,12 @@ async def send_photo_files(
 
 
 def configure_photo_router(
-    settings: Settings, db: Database, store: FileArtifactStore,
+    service: PhotoStageService, db: Database, store: FileArtifactStore,
     guard: OwnerGuard, recognition_running: Callable[[UUID], bool],
-) -> tuple[Router, PreviewHandler, PhotoPreparer]:
+) -> tuple[Router, PreviewHandler]:
     router = Router(name="photos")
     router.message.outer_middleware(guard)
     router.callback_query.outer_middleware(guard)
-    processor = build_image_processor(
-        max_file_bytes=settings.max_photo_file_bytes, max_pixels=settings.max_photo_pixels,
-    )
-    service = PhotoStageService(
-        db, store, processor,
-        segmenter=build_segmentation(settings, UsageMeter(db.record_api_usage)),
-    )
-
     async def find_item(owner_id: int, item_id: UUID) -> Item | None:
         try:
             item = await db.get(item_id)
@@ -106,7 +93,7 @@ def configure_photo_router(
             await message.answer(f"Идёт анализ вещи. Повторите после него: {_resume_text(item.id)}")
             return None
         try:
-            result = await service.apply(item, tone_photo_ids=photo_ids)
+            result = await service.apply(item)
             selected = set(photo_ids or [photo.id for photo in result.photos])
             paths = [
                 photo.processed_path for photo in result.photos
@@ -170,7 +157,4 @@ def configure_photo_router(
         except (TelegramAPIError, ClientError, OSError, ValueError):
             await message.answer("Не удалось подтвердить отправку всех оригиналов.")
 
-    async def prepare(item: Item, photo_ids: list[UUID]) -> Item:
-        return await service.apply(item, tone_photo_ids=photo_ids)
-
-    return router, show_previews, prepare
+    return router, show_previews
