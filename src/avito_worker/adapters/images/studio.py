@@ -11,9 +11,11 @@ BG = (243, 243, 241)
 
 
 class Studio:
-    def __init__(self, weights: Path):
+    def __init__(self, weights: Path, *, threads: int = 4, general_only: bool = False):
         with weights.open("rb") as stream:
             digest = hashlib.file_digest(stream, "md5").hexdigest()
+        if general_only and digest != "7a35a0141cbbc80de11d9c9a28f52697":
+            raise ValueError("Expected BiRefNet General epoch 244")
         self.biref = digest in {
             "4fab47adc4ff364be1713e97b7e66334",
             "7a35a0141cbbc80de11d9c9a28f52697",
@@ -21,7 +23,7 @@ class Studio:
         if not self.biref and digest != "fc16ebd8b0c10d971d3513d564d01e29":
             raise ValueError("Unexpected segmentation weights")
         config = ort.SessionOptions()
-        config.intra_op_num_threads = 4
+        config.intra_op_num_threads = threads
         self.model = ort.InferenceSession(str(weights), config, providers=["CPUExecutionProvider"])
 
     def mask(self, image):

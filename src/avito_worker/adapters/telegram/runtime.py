@@ -16,9 +16,8 @@ from avito_worker.adapters.ai.openai_client import OpenAIRecognizer, build_clien
 from avito_worker.adapters.ai.openrouter_client import build_openrouter
 from avito_worker.adapters.ai.vision_inputs import VisionImages
 from avito_worker.adapters.images.batch_sheet import render_batch_sheet
-from avito_worker.adapters.images.photoroom import build_segmentation
 from avito_worker.adapters.images.pillow_processor import build_image_processor
-from avito_worker.adapters.images.service import PhotoStageService
+from avito_worker.adapters.images.service import build_photo_stage
 from avito_worker.adapters.images.validation import (
     ImageInspector,
     InvalidImageError,
@@ -80,6 +79,25 @@ def build_dispatcher(
         max_files=settings.max_photo_files,
         max_file_bytes=settings.max_photo_file_bytes,
     )
+    preview_processor = build_image_processor(
+        max_file_bytes=settings.max_photo_file_bytes,
+        max_pixels=settings.max_photo_pixels,
+    )
+
+    photo_stage = build_photo_stage(settings, db, store, preview_processor)
+    if settings.photos_only:
+        photo_router, preview = photos.configure_photo_router(
+            photo_stage, db, store, guard, lambda _: False,
+        )
+
+        async def process_only(message: Message, item: Item) -> None:
+            await preview(message, item)
+
+        intake.register(router, service, on_finished=process_only, photos_only=True)
+        dispatcher.include_router(router)
+        dispatcher.include_router(photo_router)
+        return dispatcher
+
     batch_service = BatchService(db, store, vision)
     cloud_vision = vision if isinstance(vision, OpenAIRecognizer) else None
     if editor is None:
@@ -91,15 +109,6 @@ def build_dispatcher(
         db, store, vision, recognition_version=vision.version if vision else "unconfigured",
         editor=editor, stylist=stylist, examples=examples,
         style_variant=settings.style_variant,
-    )
-    preview_processor = build_image_processor(
-        max_file_bytes=settings.max_photo_file_bytes,
-        max_pixels=settings.max_photo_pixels,
-    )
-
-    photo_stage = PhotoStageService(
-        db, store, preview_processor,
-        segmenter=build_segmentation(settings, UsageMeter(db.record_api_usage)),
     )
     photo_router, show_previews = photos.configure_photo_router(
         photo_stage, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
@@ -141,9 +150,15 @@ def build_dispatcher(
 
 async def run(settings: Settings) -> None:
     settings.validate_bot_credentials()
-    settings.validate_ai_provider()
-    settings.validate_background_provider()
-    settings.validate_market_search()
+    if settings.photos_only:
+        settings = settings.model_copy(update={
+            "data_dir": settings.data_dir / "photos-only",
+            "background_mode": "birefnet", "ai_mode": "stub",
+        })
+    else:
+        settings.validate_ai_provider()
+        settings.validate_background_provider()
+        settings.validate_market_search()
     with ExitStack() as stack:
         acquire_locks(stack, settings)
         logger.info("bot_starting", extra={"ai_mode": settings.ai_mode})
@@ -168,7 +183,7 @@ async def run(settings: Settings) -> None:
             max_pixels=settings.max_photo_pixels,
         )
         async with AsyncExitStack() as async_stack:
-            vision = await build_vision(
+            vision = None if settings.photos_only else await build_vision(
                 settings, store, async_stack, UsageMeter(database.record_api_usage),
             )
             dispatcher = build_dispatcher(settings, database, store, processor, vision=vision)
@@ -178,14 +193,15 @@ async def run(settings: Settings) -> None:
             ).context())
             await verify_connection(bot)
             logger.info("bot_started")
-            reminder_worker = asyncio.create_task(run_worker(
+            reminder_worker = None if settings.photos_only else asyncio.create_task(run_worker(
                 bot, database, settings, settings.telegram_owner_id,
             ))
             try:
                 await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
             finally:
-                reminder_worker.cancel()
-                await asyncio.gather(reminder_worker, return_exceptions=True)
+                if reminder_worker:
+                    reminder_worker.cancel()
+                    await asyncio.gather(reminder_worker, return_exceptions=True)
                 logger.info("bot_stopped")
 
 

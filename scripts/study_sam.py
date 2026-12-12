@@ -1,8 +1,6 @@
 """SAM 2 Tiny prompted manually in normalized 160 x 160 image coordinates."""
 
-import numpy as np
-import onnxruntime as ort
-from PIL import Image
+from avito_worker.adapters.images.sam import SamTiny
 
 # Foreground / background clicks. No contours copied from the comparison models.
 CLICKS = {
@@ -40,26 +38,8 @@ CLICKS = {
 }
 
 
-class Sam:
-    def __init__(self, root, refine=False):
-        self.refine = refine
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 3
-        self.encoder, self.decoder = [
-            ort.InferenceSession(
-                str(root / (n + ".onnx")), options, providers=["CPUExecutionProvider"]
-            )
-            for n in ("encoder", "decoder")
-        ]
-
+class Sam(SamTiny):
     def __call__(self, image, n):
-        pixels = (
-            np.asarray(image.resize((1024, 1024), Image.Resampling.BILINEAR), dtype=np.float32)
-            / 255
-        )
-        data = ((pixels - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]).astype(np.float32)
-        features = self.encoder.run(None, {"image": data.transpose(2, 0, 1)[None]})
-        inputs = {x.name: f for x, f in zip(self.encoder.get_outputs(), features, strict=True)}
         pos, neg = CLICKS[n]
         if self.refine:
             extra = {
@@ -71,24 +51,4 @@ class Sam:
                 "4711": [(141, 53)],
             }
             pos = pos + extra.get(n, [])
-        masks, scores = self.decoder.run(
-            None,
-            inputs
-            | dict(
-                point_coords=np.array([pos + neg], np.float32) * 6.4,
-                point_labels=np.array([[1] * len(pos) + [0] * len(neg)], np.float32),
-                mask_input=np.zeros((1, 1, 256, 256), np.float32),
-                has_mask_input=np.zeros(1, np.float32),
-            ),
-        )
-        best = masks[0, int(scores[0].argmax())]
-        print(n, best.shape, best.min(), best.max(), scores, flush=True)
-        if self.refine:
-            # Upsample logits before the nonlinear decision to avoid a stair-stepped contour.
-            logits = np.asarray(Image.fromarray(best).resize(image.size, Image.Resampling.BICUBIC))
-            return Image.fromarray(
-                np.rint(255 / (1 + np.exp(-np.clip(logits * 3, -50, 50)))).astype("uint8")
-            )
-        return Image.fromarray((best > 0).astype("uint8") * 255).resize(
-            image.size, Image.Resampling.LANCZOS
-        )
+        return self.predict(image, pos, neg)

@@ -253,6 +253,17 @@ class PillowImageProcessor(ImageInspector):
             with pixels.crop(box) as view:
                 return self._tone_profile(view, mask.crop(box) if mask is not None else None)
 
+    def catalog_input(self, content: bytes) -> Image.Image:
+        image, _ = self._decode(content)
+        with image:
+            pixels = self._to_rgb(image)
+            if "A" in image.getbands() or "transparency" in image.info:
+                opaque = Image.new("RGB", image.size, (160, 160, 160))
+                opaque.paste(pixels, mask=image.convert("RGBA").getchannel("A"))
+                pixels = opaque
+            pixels.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+            return pixels
+
     def mask_upload(self, content: bytes) -> tuple[bytes, tuple[int, int]] | None:
         sample, _ = self._decode(content, sample_size=_TONE_SAMPLE_SIZE)
         with sample, self._to_rgb(sample) as pixels:

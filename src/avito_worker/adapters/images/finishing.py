@@ -12,6 +12,7 @@ class Recipe:
     background: int | None = None
     framing: str = "optical"
     size: int = 1600
+    two_greys: bool = False
 
 
 def finish(image, alpha, recipe=Recipe(), *, preserve=False):
@@ -115,6 +116,8 @@ def finish(image, alpha, recipe=Recipe(), *, preserve=False):
         grey = 222 if after < 100 else (192 if after < 136 else 76)
         if after >= 136 and p5 < 32:
             grey = 160  # Preserve dark sleeves on a light body.
+        if recipe.two_greys:
+            grey = 76 if after >= 136 and p5 >= 32 else 160
     canvas = Image.new("RGB", a.size, (grey,) * 3)
     if not preserve:
         shadow = Image.new("L", a.size)

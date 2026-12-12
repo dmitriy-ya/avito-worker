@@ -30,7 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     check = sub.add_parser("runtime-check", help="Offline lifecycle and single-instance check")
     check.add_argument("--seconds", type=float, default=None)
-    sub.add_parser("bot", help="Start Telegram polling (requires configured credentials)")
+    bot = sub.add_parser("bot", help="Start Telegram polling (requires configured credentials)")
+    bot.add_argument("--photos-only", action="store_true", help="Isolated General photo workflow")
     style_check = sub.add_parser(
         "style-check", help="Count usable training and held-out examples offline",
     )
@@ -94,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         settings.validate_bot_credentials()
         from avito_worker.adapters.telegram.runtime import run
 
+        if args.photos_only:
+            settings.photos_only = True
         asyncio.run(run(settings))
         return 0
     except (ValidationError, SettingsError):

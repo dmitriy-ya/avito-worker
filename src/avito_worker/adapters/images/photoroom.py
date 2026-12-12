@@ -62,7 +62,7 @@ class Photoroom:
 
 def build_segmentation(settings: Settings, meter: UsageMeter | None = None) -> Photoroom | None:
     settings.validate_background_provider()
-    if settings.background_mode == "local":
+    if settings.background_mode != "photoroom":
         return None
     return Photoroom(
         settings.photoroom_api_key.get_secret_value(), meter, settings.photoroom_cost_usd,

@@ -30,7 +30,11 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     openrouter_model: str = Field(default="google/gemini-3.1-flash-lite", min_length=1)
     ollama_model: str = Field(default="gemma4:latest", min_length=1, pattern=r"^\S+$")
-    background_mode: Literal["local", "photoroom"] = "local"
+    background_mode: Literal["local", "photoroom", "birefnet"] = "birefnet"
+    birefnet_weights: Path = Path("data/general.onnx")
+    birefnet_threads: int = Field(default=4, ge=1, le=16)
+    sam_weights: Path = Path("data/study2")
+    photos_only: bool = False
     photoroom_api_key: SecretStr | None = None
     photoroom_cost_usd: Decimal | None = Field(default=None, ge=0)
     yandex_search_api_key: SecretStr | None = None

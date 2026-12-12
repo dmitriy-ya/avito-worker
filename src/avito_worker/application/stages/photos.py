@@ -70,8 +70,13 @@ async def process_photos(
     mask_provider = parameters.pop("mask_provider", None)
     tone_photos = [photo for photo in item.photos if not tone_ids or str(photo.id) in tone_ids]
     masks = {}
-    if mask_provider and parameters.get("subject_background") is not None:
+    catalog = parameters.get("recipe") == "catalog"
+    overrides = parameters.get("frames", {})
+    if mask_provider and (catalog or parameters.get("subject_background") is not None):
         for photo in tone_photos:
+            if catalog and (photo.role in {"label", "defect"}
+                            or overrides.get(str(photo.id)) == "keep"):
+                continue
             original = await _verified_original(artifacts, photo)
             path = await resolve_mask(item.id, photo, original)
             if path is not None:
@@ -93,8 +98,11 @@ async def process_photos(
     derivatives = []
     for photo in item.photos:
         original = await _verified_original(artifacts, photo)
+        options = parameters
+        if catalog:
+            options = parameters | {"role": photo.role, "frame": overrides.get(str(photo.id))}
         processed, preview = await asyncio.to_thread(
-            render, original, parameters, reference, await read_mask(photo),
+            render, original, options, reference, await read_mask(photo),
         )
         processed_path = await artifacts.write_processed(
             item.id, _derivative_name(processed.jpeg, photo.sha256), processed.jpeg,

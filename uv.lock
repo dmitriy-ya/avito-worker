@@ -233,6 +233,8 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiogram" },
+    { name = "numpy" },
+    { name = "onnxruntime" },
     { name = "openai" },
     { name = "pillow" },
     { name = "pydantic" },
@@ -246,16 +248,14 @@ dev = [
     { name = "ruff" },
 ]
 study = [
-    { name = "numpy" },
-    { name = "onnxruntime" },
     { name = "pillow-heif" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "aiogram", specifier = ">=3.13,<4" },
-    { name = "numpy", marker = "extra == 'study'", specifier = ">=2,<3" },
-    { name = "onnxruntime", marker = "extra == 'study'", specifier = ">=1.20,<2" },
+    { name = "numpy", specifier = ">=2,<3" },
+    { name = "onnxruntime", specifier = ">=1.20,<2" },
     { name = "openai", specifier = ">=2,<3" },
     { name = "pillow", specifier = ">=11,<13" },
     { name = "pillow-heif", marker = "extra == 'study'", specifier = ">=1,<2" },
