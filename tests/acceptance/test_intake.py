@@ -475,7 +475,7 @@ async def test_photos_only_runtime_uses_separate_db_and_no_workers(tmp_path, mon
     monkeypatch.setattr(studio, "Studio", lambda *args, **kwargs: object())
     settings = Settings(
         _env_file=None, data_dir=tmp_path, telegram_bot_token=f"{BOT}:fake-token",
-        telegram_owner_id=OWNER, ai_mode="openrouter", background_mode="photoroom",
+        telegram_owner_id=OWNER, ai_mode="openrouter", background_mode="local",
         photos_only=True,
     )
     await runtime.run(settings)

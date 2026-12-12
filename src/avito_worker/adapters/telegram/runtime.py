@@ -157,7 +157,6 @@ async def run(settings: Settings) -> None:
         })
     else:
         settings.validate_ai_provider()
-        settings.validate_background_provider()
         settings.validate_market_search()
     with ExitStack() as stack:
         acquire_locks(stack, settings)

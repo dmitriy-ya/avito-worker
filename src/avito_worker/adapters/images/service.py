@@ -1,21 +1,17 @@
 """Connect Pillow and the media store to the versioned Photos stage."""
 
 import asyncio
-import logging
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Protocol
 from uuid import UUID
 
 from avito_worker.adapters.images import sam
 from avito_worker.adapters.images.catalog import Catalog
-from avito_worker.adapters.images.photoroom import SegmentationUnavailable, build_segmentation
 from avito_worker.adapters.images.pillow_processor import ImageOptions, PillowImageProcessor
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Database
-from avito_worker.application.api_usage import UsageMeter
 from avito_worker.application.pipeline import Pipeline, Stage
 from avito_worker.application.stages.photos import PhotoManifest, RenderedPhoto, process_photos
 from avito_worker.config import LocalInferenceUnavailableError, Settings
@@ -23,17 +19,8 @@ from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Item, Photo, StageName, StageRun
 from avito_worker.domain.photo_tone import ToneProfile
 
-PHOTO_STAGE_VERSION = "pillow-segmentation-v7"
+PHOTO_STAGE_VERSION = "pillow-local-v8"
 _PREVIEW_MAX_SIZE = 800
-logger = logging.getLogger(__name__)
-
-
-class Segmenter(Protocol):
-    version: str
-
-    async def segment(self, jpeg: bytes) -> bytes: ...
-
-
 class PhotoStageError(RuntimeError):
     """The photo stage did not produce a usable manifest."""
 
@@ -45,13 +32,11 @@ class PhotoStageService:
         store: FileArtifactStore,
         processor: PillowImageProcessor,
         *,
-        segmenter: Segmenter | None = None,
         catalog: Catalog | None = None,
     ) -> None:
         self.db = db
         self.store = store
         self.processor = processor
-        self.segmenter = segmenter
         self.catalog = catalog
         self.version = "general244-catalog-v1" if catalog else PHOTO_STAGE_VERSION
         self.pipeline = Pipeline(
@@ -71,39 +56,20 @@ class PhotoStageService:
             },
         )
 
-    async def _resolve_mask(self, item_id: UUID, photo: Photo, original: bytes) -> Path | None:
-        segmenter = self.catalog or self.segmenter
-        if segmenter is None:
-            return None
-        name = f"{photo.sha256}-{segmenter.version}.png"
+    async def _resolve_mask(self, item_id: UUID, photo: Photo, original: bytes) -> bytes:
+        if self.catalog is None:
+            raise RuntimeError("Mask requested without a catalog")
+        name = f"{photo.sha256}-{self.catalog.version}.png"
         path = Path("items", str(item_id), "processed", name)
         try:
-            await self.store.read(path)
+            return await self.store.read(path)
         except FileNotFoundError:
-            pass
-        else:
-            return path
-        if self.catalog:
             payload = await asyncio.to_thread(self.catalog.segment, original)
-            return await self.store.write_processed(item_id, name, payload)
-        upload = await asyncio.to_thread(self.processor.mask_upload, original)
-        if upload is None:
-            return None
-        jpeg, size = upload
-        try:
-            payload = await segmenter.segment(jpeg)
-        except SegmentationUnavailable:
-            logger.warning("cloud_mask_unavailable")
-            return None
-        mask = await asyncio.to_thread(self.processor.read_cloud_mask, payload, size)
-        if mask is None:
-            logger.warning("cloud_mask_invalid")
-            return None
-        mask.close()
-        return await self.store.write_processed(item_id, name, payload)
+            await self.store.write_processed(item_id, name, payload)
+            return payload
 
-    def _measure(self, original: bytes, parameters: dict, mask: bytes | None) -> ToneProfile:
-        return self.processor.sample_tone(original, ImageOptions.from_dict(parameters), mask)
+    def _measure(self, original: bytes, parameters: dict) -> ToneProfile:
+        return self.processor.sample_tone(original, ImageOptions.from_dict(parameters))
 
     def _render(
         self,
@@ -120,7 +86,6 @@ class PhotoStageService:
             options,
             _PREVIEW_MAX_SIZE,
             reference=reference,
-            cloud_mask=mask,
         )
         return (
             RenderedPhoto(processed.jpeg, processed.transform.to_dict()),
@@ -179,10 +144,6 @@ class PhotoStageService:
             }
         elif frame:
             raise ValueError("Frame controls require General")
-        elif self.segmenter is not None:
-            parameters["mask_provider"] = self.segmenter.version
-        else:
-            parameters.pop("mask_provider", None)
         if tone_photo_ids is not None:
             selected = set(tone_photo_ids)
             numbers = [str(photo.id) for photo in item.photos if photo.id in selected]
@@ -251,9 +212,4 @@ def build_photo_stage(
         return PhotoStageService(
             db, store, processor, catalog=Catalog(processor, model, settings.sam_weights)
         )
-    return PhotoStageService(
-        db,
-        store,
-        processor,
-        segmenter=build_segmentation(settings, UsageMeter(db.record_api_usage)),
-    )
+    return PhotoStageService(db, store, processor)

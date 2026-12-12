@@ -44,3 +44,16 @@ def test_sam_edits_are_local_and_directional():
         out = patch(a, Image.new("L", a.size, value), (80, 80), add)
         assert out.getpixel((80, 80)) == value and out.getpixel((0, 0)) == 128
         assert patch(a, Image.new("L", a.size, value), (80, 80), not add).getextrema() == (128, 128)
+
+
+def test_off_center_subject_is_centered_and_detail_keeps_context():
+    source = Image.new("RGB", (240, 160), "blue")
+    mask = Image.new("L", source.size)
+    ImageDraw.Draw(mask).rectangle((170, 15, 229, 144), fill=255)
+    source.paste("red", (170, 15, 230, 145))
+    result, _ = finish(source, mask, Recipe("original", 160))
+    assert result.size == (1600, 1600)
+    assert result.getpixel((800, 800)) == (255, 0, 0)
+    assert result.getpixel((10, 800)) == (160, 160, 160)
+    detail, _ = finish(source, mask, Recipe("original", 160), preserve=True)
+    assert detail.getpixel((800, 800)) == (0, 0, 255)

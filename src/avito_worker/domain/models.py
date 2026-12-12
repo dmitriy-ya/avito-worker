@@ -69,13 +69,6 @@ class Item(Contract):
     updated_at: AwareDatetime
 
 
-class Question(Contract):
-    field: str
-    text: str
-    required: bool
-    reason: str
-
-
 class Comparable(Contract):
     url: str
     title: str

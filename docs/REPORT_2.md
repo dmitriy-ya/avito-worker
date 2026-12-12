@@ -55,7 +55,7 @@
 
 ## Повторение из корня проекта
 
-Нужны source и masksbiref в data/photo-study из [первого исследования](PHOTO_STUDY.md). Для новой отрисовки уже есть маски. Локальные данные, веса и архивы исключены из Git.
+Для второй галереи нужны подготовленные source и masksbiref в data/photo-study из [первого исследования](PHOTO_STUDY.md). Для новой отрисовки уже есть маски. Локальные данные, веса и архивы исключены из Git.
 
 ```sh
 uv sync --frozen --extra dev --extra study
@@ -64,10 +64,13 @@ uv sync --frozen --extra dev --extra study
 open data/study2/index.html
 ```
 
-Для повторного инференса используйте пустой каталог data/study2, предварительно сохранив предыдущий набор отдельно. Существующие PNG пропускаются по имени, автоматической проверки свежести кеша в исследовательском скрипте нет. Веса General удалены после загрузки в память для экономии диска. SAM сохранена. Команды для чистого запуска перед отрисовкой приведены ниже.
+Для повторного инференса используйте пустой каталог data/study2, предварительно сохранив предыдущий набор отдельно. Существующие PNG пропускаются по имени, автоматической проверки свежести кеша в исследовательском скрипте нет. Для полного повтора нужны исходные фото той же серии в data/photos. Если source и masksbiref уже подготовлены, пропустите prepare, загрузку Lite и команду lite. Команды для чистого запуска перед отрисовкой приведены ниже.
 
 ```sh
 mkdir -p data/study2
+.venv/bin/python scripts/study2.py prepare
+curl -fL https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx -o data/photo-study/biref.onnx
+.venv/bin/python scripts/study2.py lite
 curl -fL https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-epoch_244.onnx -o data/study2/general.onnx
 for model in encoder decoder; do
   curl -fL "https://huggingface.co/SharpAI/sam2-hiera-tiny-onnx/resolve/main/$model.onnx" -o "data/study2/$model.onnx"

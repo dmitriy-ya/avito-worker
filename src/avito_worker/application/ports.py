@@ -1,12 +1,11 @@
 """Infrastructure boundaries. Real and fake adapters share these contracts."""
 
-from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
 from avito_worker.domain.batches import ListingCopy, StyledListingCopy
-from avito_worker.domain.models import Comparable, Draft, Item, Photo, StageName, StageRun
+from avito_worker.domain.models import Comparable, Item, Photo, StageName, StageRun
 from avito_worker.domain.recognition import RecognitionResult
 
 
@@ -28,10 +27,6 @@ class StageRepository(Protocol):
     ) -> StageRun: ...
 
 
-class ImageProcessor(Protocol):
-    async def process(self, photo: Photo) -> Photo: ...
-
-
 class Recognizer(Protocol):
     async def recognize(self, photos: list[Photo]) -> RecognitionResult: ...
 
@@ -40,10 +35,6 @@ class MarketSearch(Protocol):
     version: str
 
     async def search(self, item: Item) -> list[Comparable]: ...
-
-
-class DescriptionWriter(Protocol):
-    async def write(self, item: Item, examples: list[str]) -> str: ...
 
 
 class ListingEditor(Protocol):
@@ -70,11 +61,3 @@ class ComparableRanker(Protocol):
 
 class ArtifactStore(Protocol):
     async def write(self, item_id: UUID, name: str, content: bytes) -> Path: ...
-
-
-class DraftSender(Protocol):
-    async def send(self, owner_id: int, draft: Draft) -> list[int]: ...
-
-
-class Clock(Protocol):
-    def now(self) -> datetime: ...

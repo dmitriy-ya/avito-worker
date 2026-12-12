@@ -1,14 +1,9 @@
 """Build the local photo-study gallery from JPEGs already on disk."""
 
-import argparse
-import json
-from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
 from PIL import Image, ImageOps
-
-DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "data" / "photo-study"
 
 CSS = """
 :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #edece7;
@@ -133,83 +128,3 @@ def render_photo(root: Path, folder: str, name: str, label: str) -> str:
       <figcaption>{label}<a href="{full_url}" target="_blank" rel="noopener">
         Полный размер</a></figcaption>
     </figure>"""
-
-
-def render_card(root: Path, source: Path, note: str) -> str:
-    original = render_photo(root, "source", source.name, "Исходник")
-    hybrid = render_photo(root, "hybrid", source.name, "IS-Net + фон Photoroom")
-    studio = render_photo(root, "studio", source.name, "Photoroom Image Editing")
-    generated = render_photo(root, "generated", source.name, "Photoroom · Edit With AI")
-    local = ""
-    if (root / "local" / source.name).is_file():
-        local = render_photo(
-            root, "local", source.name, "Локально · IS-Net"
-        )
-    biref = render_photo(root, "biref", source.name, "Локально · BiRefNet Lite")
-    best = render_photo(root, "selection", source.name, "Выбор для сравнения · без генерации")
-    comment = f'<p class="note">{escape(note)}</p>' if note else ""
-    return f"""<article>
-      <h2>{escape(source.stem)}</h2>
-      {comment}
-      <div class="original">{original}</div>
-      <div class="methods"><div>{hybrid}</div><div>{studio}</div>
-        <div>{generated}</div></div>
-      <div class="methods" style="margin-top:16px">{local}{biref}{best}</div>
-    </article>"""
-
-
-def build_gallery(root: Path) -> None:
-    sources = sorted(path for path in (root / "source").glob("IMG_*.jpg") if path.is_file())
-    if not sources:
-        raise ValueError(f"В {root / 'source'} нет исходников IMG_*.jpg")
-    notes_path = root / "notes.json"
-    notes = json.loads(notes_path.read_text(encoding="utf-8")) if notes_path.exists() else {}
-    if not isinstance(notes, dict) or any(not isinstance(note, str) for note in notes.values()):
-        raise ValueError("notes.json должен содержать объект с текстовыми заметками")
-    cards = "\n".join(render_card(root, source, notes.get(source.stem, "")) for source in sources)
-    page = f"""<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Сравнение обработки фото</title>
-  <style>{CSS}</style>
-</head>
-<body>
-  <header>
-    <h1>Сравнение обработки фото</h1>
-    <p>{len(sources)} исходников · 3 режима Photoroom Sandbox и 2 локальные модели.
-    Внизу справа — отбор из локальных результатов, местами с ручной правкой маски.
-    Нажмите на фото, чтобы рассмотреть детали.</p>
-  </header>
-  <main>{cards}</main>
-  <dialog aria-labelledby="comparison-title">
-    <div class="toolbar">
-      <h2 id="comparison-title"></h2>
-      <label>Масштаб <input type="range" min="100" max="300" step="25" value="100">
-        <output>100%</output></label>
-      <form method="dialog"><button autofocus>Закрыть</button></form>
-    </div>
-    <div class="comparison"></div>
-  </dialog>
-  <script>{SCRIPT}</script>
-</body>
-</html>
-"""
-    (root / "index.html").write_text(page, encoding="utf-8")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--root", type=Path, default=DEFAULT_ROOT, help="Local photo study directory"
-    )
-    args = parser.parse_args()
-    try:
-        build_gallery(args.root)
-    except (OSError, ValueError) as error:
-        parser.exit(1, f"{error}\n")
-
-
-if __name__ == "__main__":
-    main()
