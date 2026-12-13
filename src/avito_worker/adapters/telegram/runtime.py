@@ -27,6 +27,7 @@ from avito_worker.adapters.scheduling.worker import run_worker
 from avito_worker.adapters.search.provider import build_search_provider
 from avito_worker.adapters.storage.files import FileArtifactStore, build_artifact_store
 from avito_worker.adapters.storage.sqlite import Database, open_database
+from avito_worker.adapters.telegram import compute
 from avito_worker.adapters.telegram.access import build_owner_guard
 from avito_worker.adapters.telegram.connectivity import verify_connection
 from avito_worker.adapters.telegram.handlers import batches, intake, listings, photos, queue
@@ -85,15 +86,20 @@ def build_dispatcher(
     )
 
     photo_stage = build_photo_stage(settings, db, store, preview_processor)
+    jobs = compute.ComputeWorker(db, store, photo_stage, settings)
+    compute.register(dispatcher, router, jobs)
+    photo_router = photos.configure_photo_router(photo_stage, db, store, guard, jobs)
+    db.compute_kind = "listing" if vision and not settings.photos_only else "photos"
+    if on_finished:
+        db.compute_kind = None
+
+    async def prepare_single(message: Message, item: Item) -> None:
+        await jobs.notify(message.bot)
+        if jobs.task and vision and not settings.photos_only:
+            await message.answer("Готовлю фото и карточку. Состояние — /health.")
+
     if settings.photos_only:
-        photo_router, preview = photos.configure_photo_router(
-            photo_stage, db, store, guard, lambda _: False,
-        )
-
-        async def process_only(message: Message, item: Item) -> None:
-            await preview(message, item)
-
-        intake.register(router, service, on_finished=process_only, photos_only=True)
+        intake.register(router, service, on_finished=prepare_single, photos_only=True)
         dispatcher.include_router(router)
         dispatcher.include_router(photo_router)
         return dispatcher
@@ -110,25 +116,14 @@ def build_dispatcher(
         editor=editor, stylist=stylist, examples=examples,
         style_variant=settings.style_variant,
     )
-    photo_router, show_previews = photos.configure_photo_router(
-        photo_stage, db, store, guard, lambda item_id: item_id in listing_messages.tasks,
-    )
-
-    async def send_files(message: Message, paths: list[str]) -> None:
-        await photos.send_photo_files(message, store, paths)
-
     listing_messages = listings.ListingMessages(preliminary, QueuePolicy(
         timezone=ZoneInfo(settings.timezone), hours=tuple(settings.reminder_hours),
         days=settings.planning_days, daily_limit=settings.daily_listing_limit,
-    ), photo_stage.apply, send_files)
+    ), photo_stage.apply, jobs)
+    jobs.listings = listing_messages
+
     async def make_sheet(batch: Batch, item: Item) -> bytes:
         return await render_batch_sheet(batch, item, store, preview_processor)
-
-    async def prepare_single(message: Message, item: Item) -> None:
-        if vision is not None:
-            listing_messages.start(message, item)
-        else:
-            await show_previews(message, item)
 
     on_batch_finished = batches.register(router, batch_service, listing_messages, make_sheet)
     intake.register(

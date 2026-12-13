@@ -8,6 +8,8 @@ from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from avito_worker.domain.errors import AppError
+
 
 @dataclass(frozen=True)
 class ReminderClaim:
@@ -30,8 +32,10 @@ class ReminderRepository(Protocol):
     ) -> None: ...
 
 
-class ReminderRejected(Exception):
+class ReminderRejected(AppError):
     """Telegram answered that it did not send the reminder."""
+
+    code = "reminder_rejected"
 
 
 async def dispatch_due(

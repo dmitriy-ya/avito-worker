@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import IO
 
 from avito_worker.config import Settings
+from avito_worker.domain.errors import AppError
 
 logger = logging.getLogger(__name__)
 
 
-class AlreadyRunningError(RuntimeError):
-    pass
+class AlreadyRunningError(AppError, RuntimeError):
+    code = "already_running"
 
 
 class ProcessLock:

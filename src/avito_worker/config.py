@@ -9,11 +9,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from avito_worker.domain.errors import AppError
+
 _IS_MACOS = sys.platform == "darwin"
 
 
-class LocalInferenceUnavailableError(ValueError):
+class LocalInferenceUnavailableError(AppError, ValueError):
     """Local inference is disabled on macOS while GPU crashes are investigated."""
+
+    code = "model_unavailable"
 
 
 class Settings(BaseSettings):

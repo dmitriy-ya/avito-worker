@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,8 +11,9 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from avito_worker.application.operations import Timer
 from avito_worker.application.pipeline import StageInput
-from avito_worker.domain.errors import MissingRequiredDataError
+from avito_worker.domain.errors import MissingRequiredDataError, ProcessingError
 from avito_worker.domain.models import Photo
 from avito_worker.domain.photo_tone import ToneProfile, reference_tone
 
@@ -50,7 +52,7 @@ def _derivative_name(jpeg: bytes, source_sha256: str) -> str:
 async def _verified_original(artifacts: PhotoStageArtifacts, photo: Photo) -> bytes:
     original = await artifacts.read(photo.original_path)
     if hashlib.sha256(original).hexdigest() != photo.sha256:
-        raise ValueError("Original checksum mismatch")
+        raise ProcessingError("input_corrupt")
     return original
 
 
@@ -78,7 +80,8 @@ async def process_photos(
             samples.append(await asyncio.to_thread(measure, original, parameters))
         reference = reference_tone(samples)
     derivatives = []
-    for photo in item.photos:
+    for number, photo in enumerate(item.photos, 1):
+        timer = Timer()
         original = await _verified_original(artifacts, photo)
         options = parameters
         mask = None
@@ -95,6 +98,9 @@ async def process_photos(
         )
         preview_path = await artifacts.write_processed(
             item.id, _derivative_name(preview.jpeg, photo.sha256), preview.jpeg,
+        )
+        logging.getLogger(__name__).info(
+            "photo_completed", extra={"photo_number": number, **timer.metrics()}
         )
         derivatives.append(PhotoDerivative(
             photo_id=photo.id, source_sha256=photo.sha256,

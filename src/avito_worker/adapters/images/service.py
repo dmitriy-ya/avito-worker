@@ -10,18 +10,21 @@ from uuid import UUID
 from avito_worker.adapters.images import sam
 from avito_worker.adapters.images.catalog import Catalog
 from avito_worker.adapters.images.pillow_processor import ImageOptions, PillowImageProcessor
+from avito_worker.adapters.images.process import ModelProcess
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Database
 from avito_worker.application.pipeline import Pipeline, Stage
 from avito_worker.application.stages.photos import PhotoManifest, RenderedPhoto, process_photos
-from avito_worker.config import LocalInferenceUnavailableError, Settings
-from avito_worker.domain.errors import StaleRevisionError
+from avito_worker.config import Settings
+from avito_worker.domain.errors import ProcessingError, StaleRevisionError
 from avito_worker.domain.models import Item, Photo, StageName, StageRun
 from avito_worker.domain.photo_tone import ToneProfile
 
 PHOTO_STAGE_VERSION = "pillow-local-v8"
 _PREVIEW_MAX_SIZE = 800
-class PhotoStageError(RuntimeError):
+
+
+class PhotoStageError(ProcessingError):
     """The photo stage did not produce a usable manifest."""
 
 
@@ -55,6 +58,17 @@ class PhotoStageService:
                 ),
             },
         )
+
+    async def close(self):
+        if self.catalog and isinstance(self.catalog.model, ModelProcess):
+            model = self.catalog.model
+            model.stopping.set()
+
+            def stop():
+                with self.catalog.lock:
+                    model.close()
+
+            await asyncio.to_thread(stop)
 
     async def _resolve_mask(self, item_id: UUID, photo: Photo, original: bytes) -> bytes:
         if self.catalog is None:
@@ -94,7 +108,7 @@ class PhotoStageService:
 
     async def _manifest(self, run: StageRun) -> PhotoManifest:
         if run.status != "succeeded" or not run.output_path:
-            raise PhotoStageError("Photos stage failed")
+            raise PhotoStageError(run.error_code or "stage_failed")
         return PhotoManifest.model_validate_json(await self.store.read(run.output_path))
 
     async def _current_run(self, item: Item) -> StageRun | None:
@@ -198,17 +212,7 @@ def build_photo_stage(
     settings: Settings, db: Database, store: FileArtifactStore, processor: PillowImageProcessor
 ) -> PhotoStageService:
     if settings.background_mode == "birefnet":
-        from avito_worker.adapters.images.studio import Studio
-
-        try:
-            model = Studio(
-                settings.birefnet_weights, threads=settings.birefnet_threads, general_only=True
-            )
-        except Exception as error:
-            raise LocalInferenceUnavailableError(
-                "Не удалось загрузить BiRefNet General. Проверьте AW_BIREFNET_WEIGHTS "
-                "и файл epoch_244.onnx по docs/PHOTO_PIPELINE.md."
-            ) from error
+        model = ModelProcess(settings.birefnet_weights, settings.birefnet_threads)
         return PhotoStageService(
             db, store, processor, catalog=Catalog(processor, model, settings.sam_weights)
         )

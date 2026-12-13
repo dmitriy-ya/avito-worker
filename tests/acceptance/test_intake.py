@@ -264,10 +264,11 @@ async def test_photo_commit_failure_can_retry_without_false_ack(telegram, monkey
 
     with monkeypatch.context() as patch:
         patch.setattr(db, "apply_intake", fail_commit)
-        with pytest.raises(OSError, match="synthetic database failure"):
-            await dispatcher.feed_update(bot, photo)
+        await dispatcher.feed_update(bot, photo)
 
-    assert len(session.outbound) == 1
+    assert len(session.outbound) == 2
+    assert session.outbound[-1].text.startswith("Сбой операции ")
+    assert "synthetic" not in session.outbound[-1].text
     assert not (await db.get(item_id)).photos
     assert not await db.has_processed_update(2)
     await dispatcher.feed_update(bot, photo)
@@ -386,13 +387,13 @@ async def test_photo_processing_is_automatic_and_original_survives_restart(teleg
 async def test_catalog_only_no_listing(telegram, monkeypatch, tmp_path):
     from PIL import ImageDraw
 
-    from avito_worker.adapters.images import sam, studio
+    from avito_worker.adapters.images import sam, service
 
     calls = []
 
     class FakeGeneral:
-        def __init__(self, path, *, threads, general_only):
-            assert general_only and threads == 4
+        def __init__(self, path, threads):
+            assert threads == 4
 
         def mask(self, pixels):
             calls.append(pixels.size)
@@ -403,7 +404,7 @@ async def test_catalog_only_no_listing(telegram, monkeypatch, tmp_path):
     def unexpected(*args, **kwargs):
         pytest.fail("No listing or market lookup in isolated mode")
 
-    monkeypatch.setattr(studio, "Studio", FakeGeneral)
+    monkeypatch.setattr(service, "ModelProcess", FakeGeneral)
     monkeypatch.setattr("avito_worker.adapters.telegram.runtime.PreliminaryListings", unexpected)
     monkeypatch.setattr("avito_worker.adapters.telegram.runtime.build_search_provider", unexpected)
     bot, session, store, restart = telegram
@@ -458,7 +459,6 @@ async def test_photos_only_runtime_uses_separate_db_and_no_workers(tmp_path, mon
 
     from aiogram import Dispatcher
 
-    from avito_worker.adapters.images import studio
     from avito_worker.adapters.telegram import runtime
 
     def unexpected(*args, **kwargs):
@@ -472,7 +472,6 @@ async def test_photos_only_runtime_uses_separate_db_and_no_workers(tmp_path, mon
     monkeypatch.setattr(runtime, "run_worker", unexpected)
     monkeypatch.setattr(runtime, "acquire_locks", lambda *args: None)
     monkeypatch.setattr(Dispatcher, "start_polling", poll)
-    monkeypatch.setattr(studio, "Studio", lambda *args, **kwargs: object())
     settings = Settings(
         _env_file=None, data_dir=tmp_path, telegram_bot_token=f"{BOT}:fake-token",
         telegram_owner_id=OWNER, ai_mode="openrouter", background_mode="local",

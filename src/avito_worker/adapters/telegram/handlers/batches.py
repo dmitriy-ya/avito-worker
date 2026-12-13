@@ -87,7 +87,7 @@ def register(
                 if item.status == ItemStatus.PROCESSING:
                     pending.append((group, item))
             await message.answer("\n".join(lines))
-            listings.start_many(message, pending)
+            await listings.start_many(message, pending)
             return
         try:
             if batch.proposal is None and service.grouper is not None:
@@ -191,11 +191,7 @@ def register(
                 f"Подтверждено вещей: {len(confirmed.children)}. "
                 f"Проверяю фото каждой вещи.\n/batch_status {item_id}",
             )
-            items = [
-                (group, await service.repo.get(child_id))
-                for group, child_id in sorted(confirmed.children.items())
-            ]
-            listings.start_many(callback.message, items)
+            await listings.jobs.notify(callback.message.bot)
 
     async def on_finished(message: Message, item: Item) -> None:
         found = await service.find(message.chat.id, item.id)

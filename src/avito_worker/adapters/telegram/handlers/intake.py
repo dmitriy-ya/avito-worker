@@ -75,6 +75,7 @@ def register(
         if photos_only:
             await message.answer(
                 "Только фото. Отправьте /new, затем фото или альбом и нажмите «Готово». "
+                "/health — состояние бота, /retry — повторить сбой. "
                 "/status — ID, /photos ID — повторить, /cancel — отменить сбор."
             )
             return

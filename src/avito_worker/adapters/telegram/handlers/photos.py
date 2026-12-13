@@ -1,7 +1,7 @@
 """Preview saved photos and apply explicit photo controls for one item revision."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
 from uuid import UUID
@@ -25,13 +25,11 @@ from avito_worker.adapters.images.service import PhotoStageService
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import Database
 from avito_worker.adapters.telegram.access import OwnerGuard
-from avito_worker.domain.errors import StaleRevisionError
 from avito_worker.domain.models import Item, ItemStatus
 
 _PREFIX = "photos:"
 _MAX_ALBUM = 10
 _EDITABLE = {ItemStatus.PROCESSING, ItemStatus.NEEDS_INPUT, ItemStatus.PRELIMINARY}
-PreviewHandler = Callable[[Message, Item, list[UUID] | None], Awaitable[Item | None]]
 
 
 class StoredPhoto(InputFile):
@@ -81,8 +79,8 @@ def configure_photo_router(
     db: Database,
     store: FileArtifactStore,
     guard: OwnerGuard,
-    recognition_running: Callable[[UUID], bool],
-) -> tuple[Router, PreviewHandler]:
+    jobs,
+) -> Router:
     router = Router(name="photos")
     router.message.outer_middleware(guard)
     router.callback_query.outer_middleware(guard)
@@ -100,57 +98,6 @@ def configure_photo_router(
         ):
             return item
         return None
-
-    async def show_previews(
-        message: Message,
-        item: Item,
-        photo_ids: list[UUID] | None = None,
-        *,
-        manual: bool = False,
-        frame: tuple[UUID, str] | None = None,
-    ) -> Item | None:
-        if item.status == ItemStatus.PROCESSING and recognition_running(item.id):
-            await message.answer(f"Идёт анализ вещи. Повторите после него: {_resume_text(item.id)}")
-            return None
-        try:
-            result = await service.apply(item, frame=frame)
-            selected = set(photo_ids or [photo.id for photo in result.photos])
-            paths = [
-                photo.processed_path
-                for photo in result.photos
-                if photo.id in selected and photo.processed_path is not None
-            ]
-            if len(paths) != len(selected):
-                raise RuntimeError("Missing export path")
-        except StaleRevisionError:
-            await message.answer(f"Карточка изменилась. Откройте её снова: {_resume_text(item.id)}")
-            return
-        except (RuntimeError, OSError, ValueError):
-            await message.answer(
-                f"Не удалось подготовить фото. Чтобы повторить: {_resume_text(item.id)}"
-            )
-            return
-        try:
-            await send_photo_files(message, store, paths)
-        except (TelegramAPIError, ClientError, OSError, ValueError):
-            await message.answer(
-                "Telegram не подтвердил отправку всех фото. "
-                f"Открыть снова: {_resume_text(item.id)}",
-                reply_markup=_controls(result),
-            )
-            return None
-        text = f"{len(paths)} фото обработаны"
-        if service.catalog:
-            text += (
-                f"\n{_resume_text(item.id)}\n/frame {item.id} 1 keep"
-                f"\n/frame {item.id} 1 grid — сетка для SAM 2."
-                "\nЗамените 1 на номер фото. keep — весь кадр, cut — силуэт, auto — автоматически."
-            )
-        await message.answer(
-            text,
-            reply_markup=_controls(result) if manual or service.catalog else None,
-        )
-        return result
 
     @router.message(F.text, Command("frame"))
     async def frame_command(message: Message, command: CommandObject) -> None:
@@ -189,7 +136,7 @@ def configure_photo_router(
             except (OSError, ValueError, TelegramAPIError, ClientError):
                 await message.answer("Не удалось отправить сетку.")
             return
-        await show_previews(message, item, [photo.id], manual=True, frame=(photo.id, mode))
+        await jobs.submit(message, [(None, item)], "photos", frame=(photo.id, mode), manual=True)
 
     @router.message(F.text, Command("photos"))
     async def resume(message: Message, command: CommandObject) -> None:
@@ -202,7 +149,7 @@ def configure_photo_router(
         if item is None:
             await message.answer("Карточка не найдена или сбор фото ещё не завершён.")
             return
-        await show_previews(message, item, manual=True)
+        await jobs.submit(message, [(None, item)], "photos", manual=True)
 
     @router.callback_query(F.data.startswith(_PREFIX))
     async def use_controls(callback: CallbackQuery) -> None:
@@ -224,4 +171,18 @@ def configure_photo_router(
         except (TelegramAPIError, ClientError, OSError, ValueError):
             await message.answer("Не удалось подтвердить отправку всех оригиналов.")
 
-    return router, show_previews
+    return router
+
+
+async def send_result(message, service, result, paths, manual):
+    text = f"{len(paths)} фото обработаны"
+    if service.catalog:
+        text += (
+            f"\n{_resume_text(result.id)}\n/frame {result.id} 1 keep"
+            f"\n/frame {result.id} 1 grid — сетка для SAM 2."
+            "\nЗамените 1 на номер фото. keep — весь кадр, cut — силуэт, auto — автоматически."
+        )
+    await message.answer(
+        text,
+        reply_markup=_controls(result) if manual or service.catalog else None,
+    )

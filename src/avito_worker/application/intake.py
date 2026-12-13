@@ -11,13 +11,16 @@ from uuid import UUID, uuid4
 
 from avito_worker.domain.batches import MAX_BATCH_PHOTOS
 from avito_worker.domain.conversation import Conversation
+from avito_worker.domain.errors import AppError
 from avito_worker.domain.models import Item, ItemStatus, Photo
 
 PHOTO_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 
 
-class IncomingPhotoError(ValueError):
+class IncomingPhotoError(AppError, ValueError):
     """An upload could not be read or did not meet the accepted file requirements."""
+
+    code = "invalid_input"
 
 
 class IntakeRepository(Protocol):
@@ -147,6 +150,7 @@ class IntakeService:
             IntakeResult(
                 "/new — начать сбор фото для вещи. Пришлите фото, альбом или файлы JPG, PNG "
                 "или WebP. Нажмите «Готово», когда соберёте все фото. /cancel — отменить сбор. "
+                "/health — состояние бота, /retry — повторить сбой. "
                 "/batch — собрать партию разных вещей. /batch_status — открыть партию. "
                 + (
                     f"Активный сбор: {len(item.photos)} фото. ID: {item.id}"

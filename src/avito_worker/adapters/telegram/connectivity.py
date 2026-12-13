@@ -14,11 +14,13 @@ from aiogram.exceptions import (
     TelegramUnauthorizedError,
 )
 
+from avito_worker.domain.errors import AppError
+
 logger = logging.getLogger(__name__)
 
 
-class WebhookConfiguredError(RuntimeError):
-    pass
+class WebhookConfiguredError(AppError, RuntimeError):
+    code = "webhook_configured"
 
 
 def explain_error(error: TelegramAPIError) -> str:

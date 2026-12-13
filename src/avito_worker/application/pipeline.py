@@ -11,14 +11,14 @@ from uuid import UUID, uuid4
 
 from avito_worker.application.api_usage import usage_item
 from avito_worker.application.dependencies import DEPENDENCIES, item_inputs
+from avito_worker.application.operations import Timer
 from avito_worker.application.ports import ArtifactStore, ItemRepository, StageRepository
 from avito_worker.domain.errors import (
     FeatureNotImplementedError,
-    MissingRequiredDataError,
     StaleRevisionError,
+    error_code,
 )
 from avito_worker.domain.models import Item, StageName, StageRun
-from avito_worker.domain.recognition import RecognitionError
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,7 @@ class Pipeline:
         if claimed.status == "succeeded":
             logger.info("stage_reused", extra={"stage_name": stage})
             return claimed
+        timer = Timer()
         logger.info("stage_started", extra={"stage_name": stage})
         try:
             with usage_item(item_id):
@@ -105,21 +106,15 @@ class Pipeline:
         except FeatureNotImplementedError:
             await self.repository.finish_run(claimed, error_code="not_implemented")
             raise
-        except MissingRequiredDataError:
+        except Exception as error:
+            code = error_code(error)
             logger.warning(
-                "stage_failed", extra={"stage_name": stage, "result_code": "missing_required_data"},
+                "stage_failed", exc_info=True,
+                extra={"stage_name": stage, "result_code": code, **timer.metrics()},
             )
-            return await self.repository.finish_run(claimed, error_code="missing_required_data")
-        except RecognitionError as error:
-            logger.warning("stage_failed", extra={"stage_name": stage, "result_code": error.code})
-            return await self.repository.finish_run(claimed, error_code=error.code)
-        except Exception:
-            logger.warning(
-                "stage_failed", extra={"stage_name": stage, "result_code": "stage_failed"},
-            )
-            return await self.repository.finish_run(claimed, error_code="stage_failed")
+            return await self.repository.finish_run(claimed, error_code=code)
         saved = await self.repository.finish_run(claimed, output_path=str(path))
-        logger.info("stage_completed", extra={"stage_name": stage})
+        logger.info("stage_completed", extra={"stage_name": stage, **timer.metrics()})
         return saved
 
 

@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return code
         if args.command in ("db", "item", "stage"):
+            if args.command == "stage":
+                configure_logging()
             return run_storage(args, settings)
         configure_logging(settings.data_dir / "logs" if args.command == "bot" else None)
         if args.command == "runtime-check":

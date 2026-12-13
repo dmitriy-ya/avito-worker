@@ -11,6 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from avito_worker.adapters.storage.jobs import checkpoint, enqueue
 from avito_worker.application.api_usage import ApiUsage
 from avito_worker.application.dependencies import changed_stages, downstream, same_listing_inputs
 from avito_worker.application.queue import QueuePolicy
@@ -64,6 +65,7 @@ def _relative(value: str | None) -> str | None:
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self.compute_kind: str | None = None
 
     @contextmanager
     def transaction(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
@@ -255,6 +257,7 @@ class Database:
         )
         self._write_photos(connection, item)
         self._invalidate(connection, item.id, changed_stages(previous, item))
+        checkpoint(connection, item)
 
     async def create(self, item: Item) -> None:
         await self._save(item, None)
@@ -342,6 +345,9 @@ class Database:
                     if item.owner_id != conversation.owner_id:
                         raise ValueError("Conversation and item owners differ")
                     self._write_item(connection, item, expected_revision)
+                    if (self.compute_kind and item.status == ItemStatus.PROCESSING
+                            and conversation.data.get("batch_id") != str(item.id)):
+                        enqueue(connection, item, self.compute_kind)
                     if start_batch:
                         batch = Batch(item_id=item.id, owner_id=item.owner_id)
                         connection.execute(
@@ -385,8 +391,12 @@ class Database:
                 )
                 if result.rowcount != 1:
                     raise StaleRevisionError("Batch layout changed")
+                groups = {child: group for group, child in batch.children.items()}
                 for item in items or []:
                     self._write_item(connection, item, None)
+                    if self.compute_kind:
+                        enqueue(connection, item, "listing", bundle=str(batch.item_id),
+                                group=groups[item.id])
 
         await asyncio.to_thread(save)
 
@@ -866,7 +876,8 @@ class Database:
     ) -> StageRun:
         def claim() -> StageRun:
             with self.transaction() as connection:
-                if self._get(connection, run.item_id).revision != revision:
+                item = self._get(connection, run.item_id)
+                if item.revision != revision:
                     raise StaleRevisionError("Item revision changed")
                 for stage, expected in dependency_ids.items():
                     dependency = connection.execute(
@@ -900,6 +911,7 @@ class Database:
                     (str(run.id), str(run.item_id), revision, run.stage, run.input_hash,
                      run.implementation_version, input_json, _utc(now)),
                 )
+                checkpoint(connection, item, run.id)
                 return run.model_copy(update={"started_at": now})
 
         return await asyncio.to_thread(claim)

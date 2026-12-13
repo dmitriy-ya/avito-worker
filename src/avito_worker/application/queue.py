@@ -7,11 +7,14 @@ from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from avito_worker.domain.errors import AppError
 from avito_worker.domain.models import Draft, Publication, QueueListing
 
 
-class QueueFullError(ValueError):
+class QueueFullError(AppError, ValueError):
     """There are no upcoming slots within the configured planning period."""
+
+    code = "queue_full"
 
 
 @dataclass(frozen=True)

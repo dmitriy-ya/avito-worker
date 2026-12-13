@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from avito_worker.domain.errors import AppError
 from avito_worker.domain.models import Contract, Fact, Photo
 
 
@@ -108,8 +109,10 @@ class ListingRecognition(RecognitionResult):
             raise ValueError("An excluded image cannot be evidence")
 
 
-class RecognitionError(RuntimeError):
+class RecognitionError(AppError, RuntimeError):
     """Provider error with a stable code and no sensitive request or response content."""
+
+    code = "recognition_failed"
 
     def __init__(self, code: str) -> None:
         super().__init__(code)

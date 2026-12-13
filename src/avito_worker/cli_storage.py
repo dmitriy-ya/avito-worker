@@ -10,6 +10,7 @@ from avito_worker.adapters.images.pillow_processor import build_image_processor
 from avito_worker.adapters.images.service import build_photo_stage
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import open_database
+from avito_worker.application.operations import operation
 from avito_worker.application.pipeline import Pipeline, Stage, StageInput
 from avito_worker.config import Settings
 from avito_worker.domain.errors import StaleRevisionError
@@ -76,9 +77,10 @@ def run_storage(args: argparse.Namespace, settings: Settings) -> int:
             )
             try:
                 photos = build_photo_stage(settings, database, store, processor)
-                prepared = await photos.apply(
-                    item, force=args.force,
-                )
+                try:
+                    prepared = await photos.apply(item, force=args.force)
+                finally:
+                    await photos.close()
             except (RuntimeError, StaleRevisionError):
                 print("Photo processing did not finish. Check the original files and try again.")
                 return 1
@@ -93,4 +95,5 @@ def run_storage(args: argparse.Namespace, settings: Settings) -> int:
         print(result.model_dump_json(indent=2))
         return 0 if result.status == "succeeded" else 1
 
-    return asyncio.run(execute())
+    with operation():
+        return asyncio.run(execute())

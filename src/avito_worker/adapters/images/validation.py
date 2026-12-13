@@ -5,11 +5,15 @@ from io import BytesIO
 
 from PIL import Image, ImageOps
 
+from avito_worker.domain.errors import AppError
+
 _SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP")
 
 
-class InvalidImageError(ValueError):
+class InvalidImageError(AppError, ValueError):
     """The original could not be decoded within the supported image limits."""
+
+    code = "invalid_input"
 
 
 @dataclass(frozen=True, slots=True)
