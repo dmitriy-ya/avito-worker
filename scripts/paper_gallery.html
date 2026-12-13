@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Матовая бумага • Финальный просмотр</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#252722;--muted:#6b6d64;--line:#dbdcd4;--accent:#245b4e;--bg:#f8f8f4}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+button,select,input,a{font:inherit;color:inherit;cursor:pointer}
+button,select{padding:9px 14px;border:1px solid var(--line);border-radius:10px;background:white;font-weight:500}
+button:hover,select:hover{border-color:var(--accent)}
+a{color:var(--accent);text-underline-offset:4px}
+button.on,.primary{background:var(--accent);color:white;border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+[hidden]{display:none!important}
+main{max-width:1460px;margin:auto;padding:28px clamp(14px,4vw,70px) 60px}
+header,.row,.bar,nav,.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row,.bar{justify-content:space-between}
+.kicker,small{font:600 11px/1.5 ui-monospace,monospace;letter-spacing:1.6px;text-transform:uppercase;color:var(--accent)}
+h1{font:normal clamp(35px,4vw,54px)/1.12 Georgia,serif;letter-spacing:-1.6px;margin:6px 0}
+h2{font-size:19px;margin:0}p{color:var(--muted);margin:6px 0}
+#strip{display:flex;gap:6px;overflow:auto;scrollbar-width:thin;padding:12px 0 9px;margin:5px 0 14px;border-bottom:1px solid var(--line)}
+#strip button{padding:3px;border:2px solid transparent;flex:none;border-radius:8px;font-size:11px;background:transparent;color:var(--muted)}
+#strip button.on{border-color:var(--accent);background:white;color:var(--accent)}
+#strip img{width:58px;height:58px;display:block;border-radius:4px;margin-bottom:3px}
+nav{gap:4px;background:#e8eae4;padding:4px;border-radius:13px}
+nav button{background:transparent;border:0;padding:8px 15px}
+.bar{margin:14px 0}
+label{display:flex;align-items:center;gap:6px;cursor:pointer}
+input{accent-color:var(--accent)}
+#hint{font-size:14px;min-height:22px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 18px;margin-top:16px}
+#grid.market{grid-template-columns:repeat(6,minmax(0,1fr));gap:13px;background:white;border-radius:16px;padding:20px}
+#grid.series{grid-template-columns:repeat(5,minmax(0,1fr))}
+article{min-width:0}
+article img{width:100%;aspect-ratio:1;object-fit:contain;display:block;background:#ecece7;border-radius:10px}
+article .pic{width:100%;padding:0;display:block;border:0;cursor:zoom-in}
+article.picked .pic{outline:3px solid var(--accent);outline-offset:2px}
+article .row{margin-top:9px;flex-wrap:nowrap;gap:6px}
+article p{font-size:13px;margin:2px 0}
+article b{font-size:16px}
+code{font:bold 14px ui-monospace,monospace;background:#e1e9e3;color:#23483d;padding:4px 7px;border-radius:6px;margin-right:7px}
+.star{font-size:23px;padding:3px 8px;line-height:1.1}
+.market .listing{color:#087cbc;font-weight:600;margin:9px 0 3px;font-size:15px}
+.market .price{font-weight:700;font-size:17px}
+.market .row{margin-top:4px}
+.market small{letter-spacing:0;font:13px inherit}
+footer{margin-top:32px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}
+dialog{background:var(--bg);color:var(--ink);border:0;border-radius:18px;padding:16px;width:min(94vw,920px);max-height:96dvh}
+dialog::backdrop{background:#121916de}
+dialog select{max-width:calc(50% - 65px);font-size:14px}
+#frame{position:relative;aspect-ratio:1;width:min(65dvh,100%);margin:14px auto;--pos:50%}
+#frame img{position:absolute;width:100%;height:100%;object-fit:contain;background:#eaeae5}
+#front{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+#frame span{position:absolute;left:var(--pos);top:50%;transform:translate(-50%,-50%);background:white;border-radius:50%;padding:8px 11px;pointer-events:none;z-index:2}
+#frame::after{content:'';position:absolute;top:0;bottom:0;left:var(--pos);width:2px;background:white;box-shadow:0 0 4px #222;pointer-events:none}
+#range{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:none}
+#score{max-width:540px}
+table{width:100%;border-collapse:collapse;margin:15px 0}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:9px 4px}
+th:first-child,td:first-child{text-align:left}
+@media(max-width:980px){#grid.market{grid-template-columns:repeat(3,minmax(0,1fr))}#grid.series{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:700px){main{padding-top:16px}article b,button,label,select{font-size:13px}#grid,#grid.series{grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 10px}#grid.market{grid-template-columns:repeat(2,minmax(0,1fr));padding:10px}#strip img{width:46px;height:46px}button,nav button,select{padding:8px}article .row{align-items:flex-start}article p{font-size:12px}dialog{padding:10px}dialog select{padding:6px 2px;max-width:calc(50% - 51px)}.star{font-size:19px;padding:4px}h2{font-size:16px}#frame{width:min(58dvh,100%)}}
+</style>
+<main>
+<header><div><div class="kicker">Свет и фон &nbsp; / &nbsp; Финал O–T</div><h1>Матовая бумага</h1></div>
+<button id="votes">☆ Мой выбор</button></header>
+<p>29 снимков · 6 вариантов. Оцените миниатюры, затем проверьте ткань и тень крупно. Звезда отмечает лучший вариант в каждом режиме.</p>
+<div class="bar"><nav>
+<button data-mode="large" class="on">Крупно</button><button data-mode="market">В выдаче</button><button data-mode="series">Вся серия</button>
+</nav><div class="tools"><label id="blindLabel"><input id="blind" type="checkbox">Скрыть названия и перемешать</label>
+<select id="seriesKey" aria-label="Фон всей серии" hidden></select></div></div>
+<div id="single"><div id="strip"></div>
+<div class="row"><div class="tools"><button id="prev" aria-label="Назад">←</button><h2 id="count"></h2><button id="next" aria-label="Вперёд">→</button><a id="original" target="_blank">Исходник ↗</a></div>
+<button class="primary" id="pair">Сравнить ползунком</button></div></div>
+<p id="hint"></p><div id="grid"></div>
+<footer><p>Бумага с градиентом · BiRefNet General · коррекция «Каталог» · 1600 × 1600. В 26 кадрах можно выбрать фон, в трёх оставлен исходный кроп.</p>
+<p>← → переключают снимки. Щелчок по фото открывает сравнение. Для просмотра в полном разрешении используйте ссылки под разделителем.</p><p id="storage"></p></footer>
+</main>
+<dialog id="modal">
+<div class="row"><select id="left" aria-label="Слева"></select><button id="swap" aria-label="Поменять стороны">⇄</button><select id="right" aria-label="Справа"></select><button id="close" aria-label="Закрыть">✕</button></div>
+<div id="frame"><img id="back" alt="Справа"><img id="front" alt="Слева"><span>↔</span><input id="range" type="range" min="0" max="100" value="50" aria-label="Граница сравнения"></div>
+<div class="row"><a id="link1" target="_blank"></a><b id="frameId"></b><a id="link2" target="_blank"></a></div>
+<div class="row"><button id="before">← Фото</button><p>Двигайте разделитель</p><button id="after">Фото →</button></div>
+</dialog>
+<dialog id="score"><div class="row"><h2>Мой выбор</h2><button id="done">Закрыть</button></div><p>Голоса за один снимок учитываются отдельно для каждого режима. Здесь названия раскрыты.</p>
+<table><thead><tr><th>Вариант</th><th>Крупно</th><th>В выдаче</th></tr></thead><tbody id="results"></tbody></table>
+<button id="export" class="primary">Скачать выбор</button></dialog>
+<script>
+const data=__ROWS__, $=id=>document.getElementById(id);
+const info={
+ O:['Уголь','Коррекция вещи до замены фона'],
+ P:['Общий свет','Коррекция всей сцены после сборки'],
+ Q:['Компенсация','Более тёмная бумага до общей коррекции'],
+ R:['Тёмный фон O','Свет на вещи из P, поверхность и тень из O'],
+ S:['Середина','Равная смесь O и P'],
+ T:['Адаптивный фон','Яркость бумаги зависит от тона одежды']
+};
+const labels={'01':'Куртка','02':'Свитер','03':'Джинсы','04':'Джинсы · пояс','05':'Куртка · плечи','06':'Свитер','07':'Джинсы · карман','08':'Куртка · ворот','09':'Джинсы · деталь','4707':'Футболка','4711':'Футболка','5366':'Джинсы','5346':'Куртка','4629':'Куртка','5342':'Куртка','5362':'Свитер'};
+const keys=Object.keys(info), store='aw-paper-ot-v1', modes=['large','market'];
+let index=0,mode='large',votes={large:{},market:{}};
+const id=()=>data[index][0], row=()=>data[index][1], blind=()=>$('blind').checked;
+const path=(key,sm=false,n=id())=>n+'/'+key+(sm?'-sm':'')+'.jpg';
+const name=n=>labels[n]?n+' · '+labels[n]:'IMG_'+n;
+const normal=k=>k+' · '+info[k][0];
+const number=k=>order().indexOf(k)+1;
+const title=k=>k==='source'?'Исходник':k==='crop'?'Кроп':blind()?'Вариант '+number(k):normal(k);
+const shuffled={};
+function order(){
+ if(row().keep)return ['source','crop'];
+ if(!blind())return keys;
+ const seed=mode+id();
+ if(!shuffled[seed]){
+  const list=keys.slice();
+  for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}
+  shuffled[seed]=list;
+ }
+ return shuffled[seed];
+}
+try{
+ const saved=JSON.parse(localStorage.getItem(store)||'{}');
+ for(const m of modes)for(const [n,r] of data)if(!r.keep&&keys.includes(saved[m]?.[n]))votes[m][n]=saved[m][n];
+}catch{}
+function choose(k){
+ const v=votes[mode];
+ if(v[id()]===k)delete v[id()];else v[id()]=k;
+ try{localStorage.setItem(store,JSON.stringify(votes))}catch{$('storage').textContent='Хранение в браузере недоступно. Скачайте выбор до закрытия страницы.'}
+ render();
+}
+function render(){
+ const series=mode==='series',market=mode==='market';
+ document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode));
+ $('single').hidden=series;$('seriesKey').hidden=!series;$('blindLabel').hidden=series||!!row().keep;
+ $('grid').className=mode;
+ $('votes').textContent='☆ Мой выбор · '+modes.reduce((t,m)=>t+Object.keys(votes[m]).length,0);
+ if(series){
+  const k=$('seriesKey').value;
+  $('hint').textContent='Смените фон для всей серии или нажмите на вещь, чтобы сравнить её крупно.';
+  $('grid').innerHTML=data.map(([n,r],j)=>`<article><button class="pic" data-i="${j}"><img src="${path(r.keep?'crop':k,true,n)}" alt="${name(n)}"></button><p>${name(n)} · ${r.keep?'Кроп':k}</p></article>`).join('');
+  $('grid').querySelectorAll('button').forEach(b=>b.onclick=()=>{index=+b.dataset.i;mode='large';render();window.scrollTo(0,0)});
+  return;
+ }
+ $('strip').innerHTML=data.map(([n,r],j)=>`<button data-index="${j}" class="${j===index?'on':''}"><img src="${path(r.keep?'crop':'O',true,n)}" alt="${name(n)}">${n}${votes[mode][n]?' ★':''}</button>`).join('');
+ $('strip').querySelectorAll('button').forEach(b=>b.onclick=()=>{index=+b.dataset.index;render()});
+ const el=$('strip').children[index];$('strip').scrollLeft=el.offsetLeft-$('strip').offsetLeft-$('strip').clientWidth/2+el.clientWidth/2;
+ $('count').textContent=name(id())+' · '+(index+1)+' / '+data.length;
+ $('original').href=path('source');
+ $('hint').textContent=row().keep?'Контрольный кадр с исходным фоном. Здесь доступны только исходник и кроп.':
+ (market?'Макет выдачи Авито. Все цены и подписи условные, фотографии одной вещи показаны рядом.':'Выберите лучший кадр или откройте любую пару для сравнения.')+
+ (row().detail?' Крупный план с экспериментальной заменой фона по краям.':'')+
+ (['02','06','05','5346'].includes(id())?' Проверьте остатки старого фона у контура.':'');
+ $('grid').innerHTML=order().map((k,j)=>{
+  const keep=!!row().keep,picked=votes[mode][id()]===k;
+  const desc=keep?'':blind()?'':info[k][1];
+  const label=keep||blind()?title(k):'<code>'+k+'</code>'+info[k][0];
+  const caption=market&&!keep?`<div class="listing">${labels[id()]?.split(' · ')[0]||'Одежда'}</div><div class="price">1 500 ₽</div>`:'';
+  return `<article class="${picked?'picked':''}"><button data-pic="${j}" class="pic"><img src="${path(k,market)}" alt="${title(k)}"></button>${caption}<div class="row"><b>${label}</b>${keep?'':'<button aria-label="Выбрать '+title(k)+'" data-pick="'+j+'" class="star '+(picked?'on':'')+'">'+(picked?'★':'☆')+'</button>'}</div>${market?'':'<p>'+desc+'</p>'}</article>`
+ }).join('');
+ document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>choose(order()[+b.dataset.pick]));
+ document.querySelectorAll('[data-pic]').forEach(b=>b.onclick=()=>{const j=+b.dataset.pic;compare(0,j||1)});
+}
+function compare(a,b){
+ const list=order();
+ if(row().keep||b>=list.length||a>=list.length){a=0;b=1}
+ for(const side of ['left','right'])$(side).innerHTML=list.map((k,j)=>'<option value="'+j+'">'+title(k)+'</option>').join('');
+ $('left').value=a;$('right').value=b;sync();
+ if(!$('modal').open){$('range').value=50;slide();$('modal').showModal()}
+}
+function sync(){
+ const a=order()[+$('left').value],b=order()[+$('right').value];
+ $('front').src=$('link1').href=path(a);$('back').src=$('link2').href=path(b);
+ $('link1').textContent=title(a)+' ↗';$('link2').textContent=title(b)+' ↗';$('frameId').textContent=name(id())
+}
+function slide(){$('frame').style.setProperty('--pos',$('range').value+'%')}
+function next(d){
+ if(mode==='series')return;
+ index=(index+d+data.length)%data.length;render();
+ if($('modal').open)compare(+$('left').value,+$('right').value)
+}
+$('seriesKey').innerHTML=keys.map(k=>'<option value="'+k+'">'+normal(k)+'</option>').join('');
+$('seriesKey').value='R';$('seriesKey').onchange=render;
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;render()});
+$('blind').onchange=render;
+$('prev').onclick=$('before').onclick=()=>next(-1);$('next').onclick=$('after').onclick=()=>next(1);
+$('pair').onclick=()=>compare(0,blind()||row().keep?1:3);
+$('range').oninput=slide;$('left').onchange=$('right').onchange=sync;
+$('swap').onclick=()=>{const v=$('left').value;$('left').value=$('right').value;$('right').value=v;sync()};
+$('close').onclick=()=>$('modal').close();$('done').onclick=()=>$('score').close();
+$('votes').onclick=()=>{
+ $('results').innerHTML=keys.map(k=>'<tr><td>'+normal(k)+'</td>'+modes.map(m=>'<td>'+Object.values(votes[m]).filter(x=>x===k).length+'</td>').join('')+'</tr>').join('');
+ $('score').showModal()
+};
+$('export').onclick=()=>{
+ const link=document.createElement('a');
+ const text=['Фото\tКрупно\tВ выдаче',...data.filter(([,r])=>!r.keep).map(([n])=>[n,votes.large[n]||'',votes.market[n]||''].join('\t'))].join('\n');
+ link.href=URL.createObjectURL(new Blob(['\ufeff'+text],{type:'text/tab-separated-values;charset=utf-8'}));link.download='paper-votes.tsv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+};
+document.addEventListener('keydown',e=>{if($('score').open||['INPUT','SELECT'].includes(e.target.tagName))return;if(e.key==='ArrowRight')next(1);if(e.key==='ArrowLeft')next(-1)});
+render()
+</script>
+</html>

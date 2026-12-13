@@ -170,6 +170,7 @@ AW_OPENROUTER_MODEL=google/gemini-3.1-flash-lite
 
 ## Документация
 
+- [Финальное сравнение O–T](docs/PAPER_FINAL.md) · [Галерея с миниатюрами](data/paper-final/index.html)
 - [Исследование фона и тени](docs/REPORT_3.md) · [Общая галерея 29 снимков](data/study3-final/index.html)
 - [Обработка фото и замеры ресурсов](docs/PHOTO_PIPELINE.md) · [Сравнение моделей, света и фона](docs/REPORT_2.md)
 - [Архитектура](docs/ARCHITECTURE.md) · [План разработки](docs/IMPLEMENTATION_PLAN.md) · [Проверка этапов](docs/CHECKS.md)
