@@ -50,3 +50,19 @@ def test_dark_sleeve_does_not_get_dark_backdrop():
     ImageDraw.Draw(im).rectangle((0, 0, 20, 20), fill=(15,) * 3)
     _, stats = finish(im, Image.new("L", im.size, 255), Recipe("original", size=128))
     assert stats["grey"] == 160
+
+
+def test_catalog_light_can_be_applied_once_before_or_after_compositing():
+    from avito_worker.adapters.images.finishing import apply_light
+
+    recipe = Recipe("catalog", size=128)
+    mask = Image.new("L", (128, 128))
+    mask.paste(255, (40, 40, 88, 88))
+    dark = Image.new("RGB", mask.size, (34, 20, 10))
+    scene = Image.composite(dark, Image.new("RGB", mask.size, "white"), mask)
+    before, _ = apply_light(dark, mask, recipe)
+    masked, _ = apply_light(scene, mask, recipe)
+    after, _ = apply_light(scene, Image.new("L", mask.size, 255), recipe)
+    assert before.getpixel((64, 64)) == masked.getpixel((64, 64))
+    assert before.getpixel((64, 64)) != after.getpixel((64, 64))
+    assert scene.getpixel((64, 64)) == (34, 20, 10)

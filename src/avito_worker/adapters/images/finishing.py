@@ -44,39 +44,9 @@ def _subject_bounds(image, alpha, recipe):
     return (cx - extent / 2, cy - extent / 2, cx + extent / 2, cy + extent / 2)
 
 
-def finish(image, alpha, recipe=Recipe(), *, preserve=False):
-    if image.size != alpha.size or image.mode != "RGB" or alpha.mode != "L":
-        raise ValueError("RGB source and same-size L mask required")
-    if recipe.light not in (
-        "original",
-        "balanced",
-        "bright",
-        "studio",
-        "catalog",
-    ) or recipe.framing not in ("optical", "tight", "box"):
-        raise ValueError("Invalid recipe")
-    if recipe.background is not None and not 0 <= recipe.background <= 255:
-        raise ValueError("Invalid grey level")
+def apply_light(rgb, a, recipe, *, preserve=False):
+    """Apply the existing light recipe at export resolution, without compositing."""
     side = recipe.size
-    if preserve:
-        # Keep the original background. Crop before lighting so discarded edges
-        # cannot affect the exposure or introduce synthetic pixels.
-        extent = min(image.size)
-        x = (image.width - extent) // 2
-        y = (image.height - extent) // 2
-        bounds = (x, y, x + extent, y + extent)
-        rgb = image.resize((side, side), Image.Resampling.LANCZOS, box=bounds)
-        a = Image.new("L", rgb.size, 255)
-    else:
-        bounds = _subject_bounds(image, alpha, recipe)
-
-        def square(im):
-            return im.transform(
-                (side, side), Image.Transform.EXTENT, bounds, Image.Resampling.BICUBIC
-            )
-
-        rgb = square(image)
-        a = square(alpha)
     luminance = ImageOps.grayscale(rgb)
     y = np.asarray(luminance, dtype=np.float32)
     inside = np.asarray(a) > 127
@@ -119,6 +89,47 @@ def finish(image, alpha, recipe=Recipe(), *, preserve=False):
         gain = np.minimum(gain, 255 / np.maximum(pixels.max(axis=2), 1))
         rgb = Image.fromarray(np.rint(pixels * gain[:, :, None]).clip(0, 255).astype("uint8"))
     after = float(np.median(np.asarray(ImageOps.grayscale(rgb))[inside]))
+    return rgb, dict(
+        white=white.tolist(), median_in=float(mid), median_out=after,
+        p05=float(p5), p95=float(p95),
+    )
+
+
+def finish(image, alpha, recipe=Recipe(), *, preserve=False):
+    if image.size != alpha.size or image.mode != "RGB" or alpha.mode != "L":
+        raise ValueError("RGB source and same-size L mask required")
+    if recipe.light not in (
+        "original",
+        "balanced",
+        "bright",
+        "studio",
+        "catalog",
+    ) or recipe.framing not in ("optical", "tight", "box"):
+        raise ValueError("Invalid recipe")
+    if recipe.background is not None and not 0 <= recipe.background <= 255:
+        raise ValueError("Invalid grey level")
+    side = recipe.size
+    if preserve:
+        # Keep the original background. Crop before lighting so discarded edges
+        # cannot affect the exposure or introduce synthetic pixels.
+        extent = min(image.size)
+        x = (image.width - extent) // 2
+        y = (image.height - extent) // 2
+        bounds = (x, y, x + extent, y + extent)
+        rgb = image.resize((side, side), Image.Resampling.LANCZOS, box=bounds)
+        a = Image.new("L", rgb.size, 255)
+    else:
+        bounds = _subject_bounds(image, alpha, recipe)
+
+        def square(im):
+            return im.transform(
+                (side, side), Image.Transform.EXTENT, bounds, Image.Resampling.BICUBIC
+            )
+
+        rgb = square(image)
+        a = square(alpha)
+    rgb, stats = apply_light(rgb, a, recipe, preserve=preserve)
+    after, p5 = stats["median_out"], stats["p05"]
     canvas = rgb
     grey = None
     if not preserve:
@@ -138,12 +149,8 @@ def finish(image, alpha, recipe=Recipe(), *, preserve=False):
         canvas.paste((12, 12, 12), (0, 0, side, side), shadow)
         canvas.paste(rgb, mask=a)
     return canvas, dict(
-        white=white.tolist(),
+        **stats,
         grey=grey,
-        median_in=float(mid),
-        median_out=after,
-        p05=float(p5),
-        p95=float(p95),
         box=list(a.point(lambda v: 255 if v >= 128 else 0).getbbox()),
         preserve=preserve,
         crop_box=list(bounds) if preserve else None,

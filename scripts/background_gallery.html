@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ателье · Исследование фона</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#242b28;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1512px;padding:32px clamp(16px,4vw,70px) 60px;margin:auto}button,select,a,input{font:inherit;color:inherit}button,select,a{cursor:pointer}button,select{background:transparent;border:1px solid #d2d3cb;padding:9px 14px;border-radius:10px;font-weight:500}button:hover,select:hover{border-color:#325849}button.active,.cta{background:#224c3d;color:white;border-color:#224c3d}button:disabled{opacity:.35;cursor:default}
+header,.row,nav,.tools,.pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,.row{justify-content:space-between}
+.eyebrow{font:600 11px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:2px;color:#527261}h1{font:normal clamp(36px,4vw,58px)/1.04 Georgia,serif;letter-spacing:-1.6px;margin:9px 0}p{margin:6px 0;color:#60665e}header button{background:#fff}#strip{display:flex;gap:7px;overflow-x:auto;padding:12px 0;scrollbar-width:thin}#strip button{padding:3px;border:2px solid transparent;flex:none;border-radius:8px;position:relative;font-size:11px;color:#52574e}#strip button.active{border-color:#224c3d;background:white}#strip img{width:63px;height:63px;display:block;border-radius:4px;margin-bottom:3px}#strip i{position:absolute;top:3px;right:3px;background:#224c3d;color:white;padding:2px 6px;border-radius:4px;font-style:normal}
+nav{margin:8px 0 14px;gap:6px}nav button{font-size:14px;border-radius:26px;padding:8px 13px}#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px 14px;margin-top:12px}article{min-width:0}article img{width:100%;display:block;aspect-ratio:1;border-radius:11px;object-fit:contain;background:#e6e5df}article .open{padding:0;display:block;width:100%;border:0;cursor:zoom-in}article .row{margin-top:10px;flex-wrap:nowrap;gap:5px}article b{font-size:16px;letter-spacing:-.3px}article p{font-size:13px;margin:2px 0}small{display:inline-block;background:#e4e6df;font:bold 13px monospace;padding:4px 7px;border-radius:6px;margin-right:6px}.star{font-size:22px;line-height:1;padding:5px 8px}article.chosen img{outline:3px solid #327359;outline-offset:2px}h2{font-size:21px;margin:0;font-weight:600}.tools{margin:10px 0 5px}#note{font-size:14px;max-width:840px}hr{border:none;border-top:1px solid #d8d9d4;margin:8px 0 16px}
+dialog{max-width:min(95vw,960px);width:100%;max-height:96dvh;border:0;border-radius:18px;background:#f6f5f0;color:inherit;padding:18px}dialog::backdrop{background:#18201ee6}#compare{width:min(65dvh,100%);margin:14px auto;position:relative;background:#ddd;aspect-ratio:1;--pos:50%}#compare img{position:absolute;width:100%;height:100%;object-fit:contain;background:#e6e5df}#front{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}#compare::after{content:"";position:absolute;height:100%;width:2px;background:white;left:var(--pos);pointer-events:none;box-shadow:0 0 4px #222}#slide{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:none}#knob{position:absolute;top:50%;left:var(--pos);transform:translate(-50%,-50%);border-radius:50%;padding:6px 9px;background:white;z-index:2;pointer-events:none}dialog select{max-width:min(40%,calc(50% - 58px));font-size:14px}a{color:#224c3d;text-underline-offset:4px}#score{max-width:530px}#score p{margin:14px 0}footer{margin-top:32px}#count{font-variant-numeric:tabular-nums}#hint{color:#526f61;font-size:13px}#orig{font-size:14px}
+@media(max-width:980px){#grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:720px){main{padding-top:18px}#grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 10px}article b,article p,nav button,button{font-size:13px}nav{flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}button{padding:8px}#strip img{width:50px;height:50px}dialog{padding:10px}dialog select{padding:8px 3px}article .row{align-items:flex-start}h2{font-size:17px}p{font-size:14px}.star{padding:3px 5px}#compare{width:min(60dvh,100%)}}
+</style>
+<main>
+<header><div><div class="eyebrow">Фото вещей &nbsp; / &nbsp; Исследование 03</div><h1>Свет, тень и фон</h1></div>
+<button id="votes">☆ Мой выбор</button></header>
+<p>20 снимков · 12 вариантов оформления. Выберите вещь, затем нажмите на фото для сравнения. Звезда сохраняет один выбор на вещь.</p>
+<div id="strip"></div><hr>
+<div class="row"><div class="tools"><button id="prev" aria-label="Назад">←</button><h2 id="count"></h2><button id="next" aria-label="Вперёд">→</button><a id="orig" target="_blank">Исходник ↗</a></div>
+<button class="cta" id="pair">Сравнить ползунком</button></div>
+<nav id="tabs"></nav><p id="note"></p>
+<div id="grid"></div>
+<footer><hr><p>BiRefNet General · «Каталог» · 87% · экспорт 1600 × 1600. Маска и положение вещи зафиксированы для всех вариантов одного снимка.</p>
+<p>← → переключают снимки. В сравнении двигайте разделитель по фото. По ссылкам под ним открываются JPEG полного разрешения.</p><div id="hint"></div></footer>
+</main>
+<dialog id="modal">
+<div class="row"><select id="left" aria-label="Слева"></select><button id="swap" aria-label="Поменять стороны">⇄</button><select id="right" aria-label="Справа"></select><button id="close" aria-label="Закрыть">✕</button></div>
+<div id="compare"><img id="back" alt="Справа"><img id="front" alt="Слева"><span id="knob">↔</span><input id="slide" type="range" min="0" max="100" value="50" aria-label="Граница сравнения"></div>
+<div class="row"><a id="link1" target="_blank"></a><span id="id"></span><a id="link2" target="_blank"></a></div>
+<div class="row"><button id="before">← Фото</button><p id="shift"></p><button id="after">Фото →</button></div>
+</dialog>
+<dialog id="score"><div class="row"><h2>Мой выбор</h2><button id="done">Закрыть</button></div><p id="rank"></p><p id="details"></p><button id="export" class="cta">Скачать выбор .txt</button></dialog>
+<script>
+const data=__DATA__, info=__VARIANTS__, $=id=>document.getElementById(id);
+const groups=[
+ ['Все варианты','ABCDEFGHIJKL','A — текущий результат. Нажмите на любой вариант, чтобы сопоставить его с A.','AD'],
+ ['Тень','ABCD','A и B отличаются только силой тени. В C два слоя тени, D добавляет свет сверху слева.','AC'],
+ ['Поверхности','DFHJKL','Одинаковая коррекция вещи. Сравните студийный фон и две фотографии пола. В J и L один фон с разными тенями.','JL'],
+ ['Градиент · до / после','DE','D — коррекция вещи перед сборкой. E — один проход по всей сцене после сборки.','DE'],
+ ['Светлый пол · до / после','FG','Сравните фактуру ткани и яркость светлых участков.','FG'],
+ ['Тёмный пол · до / после','HI','Проверьте, остались ли различимыми складки на тёмных вещах.','HI']
+];
+let i=0,g=0,picks={};
+const storageKey='aw-bg-research-v1';
+try{
+ const saved=JSON.parse(localStorage.getItem(storageKey)||'{}');
+ for(const [id,m] of data)if(!m.keep && Object.hasOwn(info,saved[id]))picks[id]=saved[id]
+}catch{}
+const current=()=>data[i][0], keep=()=>!!data[i][1].keep;
+const path=(key,sm=false)=>current()+'/'+key+(sm?'-sm':'')+'.jpg';
+const title=k=>k==='source'?'Исходник':k+' · '+(keep()?'Кроп':info[k][0]+('EGI'.includes(k)?' · после':''));
+const options=()=>keep()?['A']:Object.keys(info).sort();
+const nudge=step=>{
+ const previous=keep();
+ i=(i+step+data.length)%data.length;
+ render();
+ if($('modal').open){
+  if(previous && !keep())openPair(...groups[g][3]);
+  else openPair($('left').value,$('right').value)
+ }
+};
+$('prev').onclick=$('before').onclick=()=>nudge(-1);
+$('next').onclick=$('after').onclick=()=>nudge(1);
+function choose(key){
+ if(picks[current()]===key)delete picks[current()];else picks[current()]=key;
+ try{localStorage.setItem(storageKey,JSON.stringify(picks))}catch{$('hint').textContent='Локальное сохранение недоступно. Скачайте выбор перед закрытием.'}
+ render();
+}
+function render(){
+ let n=current(), keys=keep()?['A']:[...groups[g][1]];
+ $('count').textContent='IMG_'+n+' · '+(i+1)+' / '+data.length;
+ $('orig').href=path('source');
+ $('votes').textContent='☆ Мой выбор · '+Object.keys(picks).length+' / 17';
+ $('strip').innerHTML=data.map(([id,m],j)=>`<button data-index="${j}" class="${i===j?'active':''}" title="IMG_${id}${m.keep?' · исходный фон':''}"><img src="${id}/A-sm.jpg" alt="">${id}${picks[id]?'<i>'+picks[id]+'</i>':''}</button>`).join('');
+ $('strip').querySelectorAll('button').forEach(b=>b.onclick=()=>{i=+b.dataset.index;render()});
+ const el=$('strip').children[i];$('strip').scrollLeft=el.offsetLeft-$('strip').offsetLeft-$('strip').clientWidth/2+el.clientWidth/2;
+ $('tabs').innerHTML=keep()?'':groups.map(([label],j)=>`<button class="${j===g?'active':''}">${label}</button>`).join('');
+ $('tabs').querySelectorAll('button').forEach((b,j)=>b.onclick=()=>{g=j;render();$('tabs').children[g].scrollIntoView({block:'nearest',inline:'nearest'})});
+ $('note').textContent=keep()?'Исходный фон сохранён. Здесь только оригинал и центральный кроп без полей.':groups[g][2]+(n==='5350'?' На фото несколько вещей. Проверьте общую маску.':'');
+ if(keep())keys.unshift('source');
+ $('grid').innerHTML=keys.map(k=>{
+ const [label,desc]=keep()?(k==='source'?['Исходник','До кадрирования']:['Центральный кроп','Фон сохранён']):info[k], picked=picks[n]===k;
+ return `<article class="${picked?'chosen':''}"><button class="open" data-key="${k}"><img src="${path(k,true)}" alt="${label}"></button><div class="row"><b>${keep()?'':'<small>'+k+'</small>'}${label}</b>${keep()?'':'<button aria-label="Выбрать '+k+'" data-star="'+k+'" class="star '+(picked?'active':'')+'">'+(picked?'★':'☆')+'</button>'}</div><p>${desc}</p></article>`
+ }).join('');
+ document.querySelectorAll('[data-star]').forEach(b=>b.onclick=()=>choose(b.dataset.star));
+ document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{const k=b.dataset.key, [a,c]=groups[g][3];openPair(a,k===a?c:k)});
+}
+function openPair(a,b){
+ if(keep()){a='source';b='A'}
+ const keys=['source',...options()];
+ for(let id of ['left','right']) $(id).innerHTML=keys.map(k=>`<option value="${k}">${title(k)}</option>`).join('');
+ $('left').value=a;$('right').value=b;sync();
+ if(!$('modal').open){$('slide').value=50;move();$('modal').showModal()}
+}
+function sync(){
+ const a=$('left').value,b=$('right').value;
+ $('front').src=$('link1').href=path(a);$('back').src=$('link2').href=path(b);
+ $('link1').textContent=title(a)+' ↗';$('link2').textContent=title(b)+' ↗';$('id').textContent='IMG_'+current();
+ const pair=[a,b].sort().join('');
+ $('shift').textContent=['DE','FG','HI'].includes(pair)?'Изменение яркости вещи после сборки · '+data[i][1].shifts[pair[1]][0]+' / 255':'';
+}
+function move(){$('compare').style.setProperty('--pos',$('slide').value+'%')}
+$('slide').oninput=move;
+$('left').onchange=$('right').onchange=sync;
+$('swap').onclick=()=>{const v=$('left').value;$('left').value=$('right').value;$('right').value=v;sync()};
+$('pair').onclick=()=>openPair(...groups[g][3]);$('close').onclick=()=>$('modal').close();
+$('votes').onclick=()=>{
+ const list=Object.entries(picks),rank=Object.keys(info).map(k=>[k,list.filter(([,v])=>v===k).length]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]);
+ $('rank').textContent=rank.map(([k,count])=>titleForVote(k)+' × '+count).join('   /   ')||'Отметьте звёздочкой лучший вариант для каждой вещи.';
+ $('details').textContent=list.map(([n,v])=>n+' — '+v).join(' · ');
+ $('export').disabled=!list.length;$('score').showModal()
+};
+function titleForVote(k){return k+' · '+info[k][0]+' ('+info[k][1]+')'}
+$('done').onclick=()=>$('score').close();
+$('export').onclick=()=>{const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([$('rank').textContent+'\n\n'+$('details').textContent],{type:'text/plain;charset=utf-8'}));link.download='backgrounds.txt';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)};
+document.addEventListener('keydown',e=>{if($('score').open||['INPUT','SELECT'].includes(e.target.tagName))return;if(e.key==='ArrowRight')nudge(1);if(e.key==='ArrowLeft')nudge(-1)});
+render()
+</script>
+</html>
