@@ -14,7 +14,7 @@ from avito_worker.domain.conversation import Conversation
 from avito_worker.domain.errors import AppError
 from avito_worker.domain.models import Item, ItemStatus, Photo
 
-PHOTO_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+PHOTO_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "HEIF": "heic"}
 
 
 class IncomingPhotoError(AppError, ValueError):
@@ -148,8 +148,8 @@ class IntakeService:
             update_id,
             conversation,
             IntakeResult(
-                "/new — начать сбор фото для вещи. Пришлите фото, альбом или файлы JPG, PNG "
-                "или WebP. Нажмите «Готово», когда соберёте все фото. /cancel — отменить сбор. "
+                "/new — начать сбор фото для вещи. Пришлите фото, альбом или файлы JPG, PNG, WebP "
+                "или HEIC. Нажмите «Готово», когда соберёте все фото. /cancel — отменить сбор. "
                 "/health — состояние бота, /retry — повторить сбой. "
                 "/batch — собрать партию разных вещей. /batch_status — открыть партию. "
                 + (

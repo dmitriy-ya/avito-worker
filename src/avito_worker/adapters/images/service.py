@@ -21,6 +21,7 @@ from avito_worker.domain.models import Item, Photo, StageName, StageRun
 from avito_worker.domain.photo_tone import ToneProfile
 
 PHOTO_STAGE_VERSION = "pillow-local-v8"
+CATALOG_VERSION = "general244-catalog-v2"
 _PREVIEW_MAX_SIZE = 800
 
 
@@ -41,7 +42,7 @@ class PhotoStageService:
         self.store = store
         self.processor = processor
         self.catalog = catalog
-        self.version = "general244-catalog-v1" if catalog else PHOTO_STAGE_VERSION
+        self.version = CATALOG_VERSION if catalog else PHOTO_STAGE_VERSION
         self.pipeline = Pipeline(
             db,
             store,
@@ -134,8 +135,12 @@ class PhotoStageService:
             )
         )
         if options is None:
-            previous = await self._current_run(item)
-            if previous is not None:
+            previous = (await self.db.current_runs(item.id)).get(StageName.PHOTOS)
+            # Reuse frame choices across the crop upgrade, never the old rendered JPEG.
+            compatible = {self.version}
+            if self.catalog:
+                compatible.add("general244-catalog-v1")
+            if previous and previous.implementation_version in compatible:
                 parameters = (await self._manifest(previous)).options.copy()
         if self.catalog:
             if options is not None:

@@ -48,8 +48,11 @@ class VisionImages:
                 if not grouping and photo.role not in ("label", "defect") and photo.processed_path:
                     path = photo.processed_path
                 content = await self.originals.read(path)
+                heif = Path(path).suffix.lower() in {".heic", ".heif"}
+                if heif and self.processor is None:
+                    raise RecognitionError("unsupported_original")
                 if self.processor is not None and (
-                    self.sanitize or grouping or len(content) > per_photo_budget
+                    heif or self.sanitize or grouping or len(content) > per_photo_budget
                 ):
                     content = await self._resize_image(content, grouping, per_photo_budget)
             except (OSError, ValueError):

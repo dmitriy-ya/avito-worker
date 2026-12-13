@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     yandex_search_cost_rub: Decimal | None = Field(default=None, ge=0)
     max_photo_files: int = Field(default=20, ge=1, le=50)
     max_photo_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
-    max_photo_pixels: int = Field(default=25_000_000, ge=1, le=50_000_000)
+    max_photo_pixels: int = Field(default=50_000_000, ge=1, le=50_000_000)
     style_variant: Literal["A", "B", "C"] = "B"
     ai_rank_analogs: bool = True
     planning_days: int = Field(default=7, ge=1, le=31)

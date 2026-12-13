@@ -15,26 +15,11 @@ class Recipe:
     two_greys: bool = False
 
 
-def finish(image, alpha, recipe=Recipe(), *, preserve=False):
-    if image.size != alpha.size or image.mode != "RGB" or alpha.mode != "L":
-        raise ValueError("RGB source and same-size L mask required")
-    if recipe.light not in (
-        "original",
-        "balanced",
-        "bright",
-        "studio",
-        "catalog",
-    ) or recipe.framing not in ("optical", "tight", "box"):
-        raise ValueError("Invalid recipe")
-    if recipe.background is not None and not 0 <= recipe.background <= 255:
-        raise ValueError("Invalid grey level")
-    if preserve:
-        alpha = Image.new("L", image.size, 255)
+def _subject_bounds(image, alpha, recipe):
     box = alpha.point(lambda x: 255 if x >= 128 else 0).getbbox()
     if not box:
         raise ValueError("Empty subject")
     left, top, right, bottom = box
-    side = recipe.size
     fill = {"tight": 0.94, "box": 0.84, "optical": 0.87}[recipe.framing]
     extent = max(right - left, bottom - top) / fill
     cx, cy = (right + left) / 2, (top + bottom) / 2
@@ -56,19 +41,42 @@ def finish(image, alpha, recipe=Recipe(), *, preserve=False):
                     0.024 * extent,
                 )
             )
-    bounds = (cx - extent / 2, cy - extent / 2, cx + extent / 2, cy + extent / 2)
+    return (cx - extent / 2, cy - extent / 2, cx + extent / 2, cy + extent / 2)
+
+
+def finish(image, alpha, recipe=Recipe(), *, preserve=False):
+    if image.size != alpha.size or image.mode != "RGB" or alpha.mode != "L":
+        raise ValueError("RGB source and same-size L mask required")
+    if recipe.light not in (
+        "original",
+        "balanced",
+        "bright",
+        "studio",
+        "catalog",
+    ) or recipe.framing not in ("optical", "tight", "box"):
+        raise ValueError("Invalid recipe")
+    if recipe.background is not None and not 0 <= recipe.background <= 255:
+        raise ValueError("Invalid grey level")
+    side = recipe.size
     if preserve:
-        # Keep the entire scene and add neutral matte bars.
-        extent = max(image.size)
-        bounds = tuple((v - extent) / 2 for v in image.size) + tuple(
-            (v + extent) / 2 for v in image.size
-        )
+        # Keep the original background. Crop before lighting so discarded edges
+        # cannot affect the exposure or introduce synthetic pixels.
+        extent = min(image.size)
+        x = (image.width - extent) // 2
+        y = (image.height - extent) // 2
+        bounds = (x, y, x + extent, y + extent)
+        rgb = image.resize((side, side), Image.Resampling.LANCZOS, box=bounds)
+        a = Image.new("L", rgb.size, 255)
+    else:
+        bounds = _subject_bounds(image, alpha, recipe)
 
-    def square(im):
-        return im.transform((side, side), Image.Transform.EXTENT, bounds, Image.Resampling.BICUBIC)
+        def square(im):
+            return im.transform(
+                (side, side), Image.Transform.EXTENT, bounds, Image.Resampling.BICUBIC
+            )
 
-    rgb = square(image)
-    a = square(alpha)
+        rgb = square(image)
+        a = square(alpha)
     luminance = ImageOps.grayscale(rgb)
     y = np.asarray(luminance, dtype=np.float32)
     inside = np.asarray(a) > 127
@@ -111,22 +119,24 @@ def finish(image, alpha, recipe=Recipe(), *, preserve=False):
         gain = np.minimum(gain, 255 / np.maximum(pixels.max(axis=2), 1))
         rgb = Image.fromarray(np.rint(pixels * gain[:, :, None]).clip(0, 255).astype("uint8"))
     after = float(np.median(np.asarray(ImageOps.grayscale(rgb))[inside]))
-    grey = recipe.background
-    if grey is None:
-        grey = 222 if after < 100 else (192 if after < 136 else 76)
-        if after >= 136 and p5 < 32:
-            grey = 160  # Preserve dark sleeves on a light body.
-        if recipe.two_greys:
-            grey = 76 if after >= 136 and p5 >= 32 else 160
-    canvas = Image.new("RGB", a.size, (grey,) * 3)
+    canvas = rgb
+    grey = None
     if not preserve:
+        grey = recipe.background
+        if grey is None:
+            grey = 222 if after < 100 else (192 if after < 136 else 76)
+            if after >= 136 and p5 < 32:
+                grey = 160  # Preserve dark sleeves on a light body.
+            if recipe.two_greys:
+                grey = 76 if after >= 136 and p5 >= 32 else 160
+        canvas = Image.new("RGB", a.size, (grey,) * 3)
         shadow = Image.new("L", a.size)
         shadow.paste(a, (0, round(side * 0.009)))
         shadow = shadow.filter(ImageFilter.GaussianBlur(side * 0.011)).point(
             lambda p: round(p * 0.21)
         )
         canvas.paste((12, 12, 12), (0, 0, side, side), shadow)
-    canvas.paste(rgb, mask=a)
+        canvas.paste(rgb, mask=a)
     return canvas, dict(
         white=white.tolist(),
         grey=grey,
@@ -136,4 +146,5 @@ def finish(image, alpha, recipe=Recipe(), *, preserve=False):
         p95=float(p95),
         box=list(a.point(lambda v: 255 if v >= 128 else 0).getbbox()),
         preserve=preserve,
+        crop_box=list(bounds) if preserve else None,
     )

@@ -200,3 +200,16 @@ def test_auto_crop_exports_visible_bounded_tone_correction(base, direction):
     assert 102 <= corrected.transform.applied_contrast <= 108
     with exported(plain) as first, exported(corrected) as second:
         assert (second.getpixel((20, 10))[0] - first.getpixel((20, 10))[0]) * direction >= 4
+
+
+def test_heic_limits_and_corrupt_input():
+    raw = encoded(Image.new("RGB", (96, 128), "red"), "HEIF")
+    with pytest.raises(InvalidImageError, match="пикселей"):
+        build_image_processor(max_pixels=96 * 128 - 1).inspect(raw)
+    with pytest.raises(InvalidImageError):
+        build_image_processor().inspect(raw[:48])
+    with pytest.raises(InvalidImageError, match="Многокадровые"):
+        build_image_processor().inspect(encoded(
+            Image.new("RGB", (96, 128)), "HEIF", save_all=True,
+            append_images=[Image.new("RGB", (96, 128), "blue")],
+        ))

@@ -58,7 +58,7 @@
 Для второй галереи нужны подготовленные source и masksbiref в data/photo-study из [первого исследования](PHOTO_STUDY.md). Для новой отрисовки уже есть маски. Локальные данные, веса и архивы исключены из Git.
 
 ```sh
-uv sync --frozen --extra dev --extra study
+uv sync --frozen --extra dev
 .venv/bin/python scripts/study_render.py
 .venv/bin/python scripts/study_gallery.py
 open data/study2/index.html

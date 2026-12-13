@@ -76,7 +76,7 @@ class Catalog:
                 provider=self.version,
                 light="catalog",
                 preserve_reason=reason,
-                framing="fit" if reason else "optical",
+                framing="center_crop" if reason else "optical",
                 fill=None if reason else 0.87,
                 shadow=not reason,
             )

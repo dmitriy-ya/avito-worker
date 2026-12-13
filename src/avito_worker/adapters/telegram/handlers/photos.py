@@ -116,7 +116,7 @@ def configure_photo_router(
                     await message.answer("Нужны веса SAM 2. Проверьте AW_SAM_WEIGHTS.")
                     return
             if photo.role in {"label", "defect"} and mode not in {"keep", "auto"}:
-                await message.answer("Фото бирки и дефекта сохраняются целиком.")
+                await message.answer("У бирки и дефекта сохраняется исходный фон.")
                 return
         except ValueError:
             await message.answer(
@@ -180,7 +180,7 @@ async def send_result(message, service, result, paths, manual):
         text += (
             f"\n{_resume_text(result.id)}\n/frame {result.id} 1 keep"
             f"\n/frame {result.id} 1 grid — сетка для SAM 2."
-            "\nЗамените 1 на номер фото. keep — весь кадр, cut — силуэт, auto — автоматически."
+            "\nЗамените 1 на номер фото. keep — исходный фон, cut — силуэт, auto — автоматически."
         )
     await message.answer(
         text,

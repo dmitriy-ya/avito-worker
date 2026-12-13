@@ -237,6 +237,7 @@ dependencies = [
     { name = "onnxruntime" },
     { name = "openai" },
     { name = "pillow" },
+    { name = "pillow-heif" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
@@ -247,9 +248,6 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
-study = [
-    { name = "pillow-heif" },
-]
 
 [package.metadata]
 requires-dist = [
@@ -258,14 +256,14 @@ requires-dist = [
     { name = "onnxruntime", specifier = ">=1.20,<2" },
     { name = "openai", specifier = ">=2,<3" },
     { name = "pillow", specifier = ">=11,<13" },
-    { name = "pillow-heif", marker = "extra == 'study'", specifier = ">=1,<2" },
+    { name = "pillow-heif", specifier = ">=1,<2" },
     { name = "pydantic", specifier = ">=2.9,<3" },
     { name = "pydantic-settings", specifier = ">=2.5,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24,<2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8,<1" },
 ]
-provides-extras = ["dev", "study"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "certifi"

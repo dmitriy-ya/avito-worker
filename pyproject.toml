@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
   "aiogram>=3.13,<4",
   "Pillow>=11,<13",
+  "pillow-heif>=1,<2",
   "pydantic>=2.9,<3",
   "pydantic-settings>=2.5,<3",
   "openai>=2,<3",
@@ -19,9 +20,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2", "ruff>=0.8,<1"]
-study = [
-    "pillow-heif>=1,<2",
-]
 
 [project.scripts]
 avito-worker = "avito_worker.cli:main"

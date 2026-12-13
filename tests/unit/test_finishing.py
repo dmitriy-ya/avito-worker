@@ -28,15 +28,21 @@ def test_catalog_preserves_color_ratios_and_source():
     assert im.getpixel((0, 0)) == (70, 35, 14)
 
 
-def test_preserve_keeps_edges_and_empty_mask_is_rejected_otherwise():
-    im = Image.new("RGB", (40, 80), "red")
+@pytest.mark.parametrize(
+    ("size", "bounds"),
+    [((40, 80), (0, 20, 40, 60)), ((81, 40), (20, 0, 60, 40)), ((40, 40), (0, 0, 40, 40))],
+)
+def test_preserve_center_crops_without_matte(size, bounds):
+    im = Image.new("RGB", size, "blue")
+    im.paste("red", bounds)
     a = Image.new("L", im.size, 0)
     with pytest.raises(ValueError, match="Empty"):
         finish(im, a)
-    out, stats = finish(im, a, Recipe("original", 160, size=80), preserve=True)
-    assert stats["box"] == [20, 0, 60, 80]
-    assert out.getpixel((20, 0)) == out.getpixel((59, 79)) == (255, 0, 0)
-    assert out.getpixel((19, 0)) == (160,) * 3
+    out, stats = finish(im, a, Recipe("original", 160, size=40), preserve=True)
+    assert stats["box"] == [0, 0, 40, 40]
+    assert stats["crop_box"] == list(bounds)
+    assert stats["grey"] is None
+    assert out.getextrema() == ((255, 255), (0, 0), (0, 0))
 
 
 def test_dark_sleeve_does_not_get_dark_backdrop():

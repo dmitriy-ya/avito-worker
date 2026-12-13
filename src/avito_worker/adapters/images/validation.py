@@ -4,10 +4,12 @@ from dataclasses import dataclass
 from io import BytesIO
 
 from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
 
 from avito_worker.domain.errors import AppError
 
-_SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP")
+register_heif_opener()
+_SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "HEIF")
 
 
 class InvalidImageError(AppError, ValueError):
@@ -53,6 +55,9 @@ class ImageInspector:
                 orientation = source.getexif().get(274, 1)
                 if sample_size is not None:
                     source.draft("RGB", (sample_size, sample_size))
+                source.load()
+                if source.width * source.height > self.max_pixels:
+                    raise InvalidImageError("Изображение превышает ограничение числа пикселей.")
                 oriented = ImageOps.exif_transpose(source)
                 if sample_size is not None:
                     oriented.thumbnail((sample_size, sample_size), Image.Resampling.BOX)
@@ -62,8 +67,10 @@ class ImageInspector:
             raise InvalidImageError("Изображение превышает ограничение числа пикселей.") from None
         except InvalidImageError:
             raise
-        except (OSError, ValueError, SyntaxError, EOFError, OverflowError):
-            raise InvalidImageError("Не удалось прочитать изображение JPG, PNG или WebP.") from None
+        except (OSError, ValueError, SyntaxError, EOFError, OverflowError, RuntimeError):
+            raise InvalidImageError(
+                "Не удалось прочитать изображение JPG, PNG, WebP или HEIC."
+            ) from None
 
     def inspect(self, content: bytes) -> ImageInfo:
         """Validate the entire image and report dimensions before and after orientation."""
@@ -73,6 +80,6 @@ class ImageInspector:
 
 
 def build_image_inspector(
-    *, max_file_bytes: int = 20 * 1024 * 1024, max_pixels: int = 25_000_000
+    *, max_file_bytes: int = 20 * 1024 * 1024, max_pixels: int = 50_000_000
 ) -> ImageInspector:
     return ImageInspector(max_file_bytes=max_file_bytes, max_pixels=max_pixels)

@@ -297,6 +297,6 @@ class PillowImageProcessor(ImageInspector):
 
 
 def build_image_processor(
-    *, max_file_bytes: int = 20 * 1024 * 1024, max_pixels: int = 25_000_000
+    *, max_file_bytes: int = 20 * 1024 * 1024, max_pixels: int = 50_000_000
 ) -> PillowImageProcessor:
     return PillowImageProcessor(max_file_bytes=max_file_bytes, max_pixels=max_pixels)

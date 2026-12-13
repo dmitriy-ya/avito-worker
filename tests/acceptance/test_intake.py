@@ -480,3 +480,51 @@ async def test_photos_only_runtime_uses_separate_db_and_no_workers(tmp_path, mon
     await runtime.run(settings)
     assert (tmp_path / "photos-only/app.sqlite3").is_file()
     assert not (tmp_path / "app.sqlite3").exists()
+
+
+async def test_heic_document_catalog_crop_and_original(telegram, monkeypatch):
+    from avito_worker.adapters.ai.vision_inputs import VisionImages
+    from avito_worker.adapters.images import service
+    from avito_worker.adapters.images.pillow_processor import build_image_processor
+
+    class CloseUp:
+        def __init__(self, path, threads):
+            pass
+
+        def mask(self, pixels):
+            return Image.new("L", pixels.size, 255)
+
+    monkeypatch.setattr(service, "ModelProcess", CloseUp)
+    bot, session, store, restart = telegram
+    dp, db = restart(Settings(_env_file=None, photos_only=True, telegram_owner_id=OWNER))
+    await dp.feed_update(bot, message(1, 1, text="/new"))
+    done = session.outbound[-1].reply_markup.inline_keyboard[0][0].callback_data
+    stream = BytesIO()
+    source = Image.new("RGB", (96, 160), "blue")
+    source.paste("red", (0, 24, 96, 136))
+    source.save(stream, "HEIF", quality=95)
+    session.files["heic"] = stream.getvalue()
+    document = file("heic", file_name="image.HEIC", mime_type="image/heic")
+    await dp.feed_update(bot, message(2, 2, document=document))
+    await dp.feed_update(bot, callback(3, done))
+    item = await db.get((await db.get_conversation(OWNER)).item_id)
+    photo, = item.photos
+    assert photo.original_path.endswith(".heic")
+    assert await store.read(photo.original_path) == stream.getvalue()
+    assert photo.transform["framing"] == "center_crop"
+    assert photo.transform["preserve_reason"] == "close_up"
+    assert photo.transform["crop_box"] == [0, 32, 96, 128]
+    assert not photo.transform["shadow"] and photo.transform["grey"] is None
+    preview = await store.read(photo.transform["preview_path"])
+    for content, side in [(session.uploaded[0][0], 1600), (preview, 800)]:
+        with Image.open(BytesIO(content)) as result:
+            assert result.format == "JPEG" and result.size == (side, side)
+            assert result.getextrema()[0][0] > 220
+
+    vision = VisionImages(store, build_image_processor(), max_photos=1, max_input_bytes=1 << 20)
+    for grouping in (True, False):
+        evidence = photo.model_copy(update={"role": "label"})
+        data, = await vision.prepare([evidence], grouping=grouping)
+        with Image.open(BytesIO(data)) as converted:
+            assert converted.format == "JPEG"
+            assert converted.getpixel((converted.width // 2, 4))[2] > 220
