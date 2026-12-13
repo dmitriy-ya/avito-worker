@@ -64,6 +64,7 @@ def register(
     on_finished: FinishedHandler | None = None,
     on_batch_finished: FinishedHandler | None = None,
     quiet_single_finish: bool = False,
+    photos_only: bool = False,
 ) -> None:
     @router.message(F.text, Command("status"))
     async def status_command(message: Message, event_update: Update) -> None:
@@ -71,10 +72,19 @@ def register(
 
     @router.message(F.text, Command("start", "help"))
     async def help_command(message: Message, event_update: Update) -> None:
+        if photos_only:
+            await message.answer(
+                "Только фото. Отправьте /new, затем фото или альбом и нажмите «Готово». "
+                "/status — ID, /photos ID — повторить, /cancel — отменить сбор."
+            )
+            return
         await reply(message, await service.help(message.chat.id, event_update.update_id))
 
     @router.message(F.text, Command("new", "batch"))
     async def new_command(message: Message, event_update: Update, command: CommandObject) -> None:
+        if photos_only and command.command.lower() == "batch":
+            await message.answer("В режиме фото отправьте /new и пришлите альбом.")
+            return
         await reply(
             message,
             await service.new(

@@ -119,7 +119,9 @@ def file(file_id, **details):
 
 @pytest.fixture
 def telegram(tmp_path):
-    settings = Settings(_env_file=None, data_dir=tmp_path, telegram_owner_id=OWNER)
+    settings = Settings(
+        _env_file=None, data_dir=tmp_path, telegram_owner_id=OWNER, background_mode="local",
+    )
     store = build_artifact_store(tmp_path)
     processor = build_image_inspector()
     session = FakeTelegramSession()
@@ -221,7 +223,7 @@ async def test_owner_guard_rejects_other_users_non_private_and_inaccessible_upda
     await dispatcher.feed_update(bot, callback(6, button, inaccessible=True))
     assert len(session.outbound) == 1
     assert not await db.has_processed_update(4)
-    closed, _ = restart(Settings(_env_file=None, telegram_owner_id=None))
+    closed, _ = restart(Settings(_env_file=None, background_mode="local", telegram_owner_id=None))
     await closed.feed_update(bot, message(7, 103, text="/help"))
     assert len(session.outbound) == 1
 
@@ -229,6 +231,7 @@ async def test_owner_guard_rejects_other_users_non_private_and_inaccessible_upda
 async def test_download_errors_and_limits_do_not_acknowledge_unsaved_files(telegram):
     bot, session, _, restart = telegram
     dispatcher, db = restart(Settings(
+        background_mode="local",
         _env_file=None, telegram_owner_id=OWNER, max_photo_file_bytes=128, max_photo_files=1,
     ))
     session.files.update(valid=fixture_image("red"), broken=b"bad", streamed=b"x" * 129)
@@ -319,7 +322,9 @@ async def test_status_reports_persisted_item_before_and_after_finish_and_cancel(
 async def test_empty_cancelled_collection_does_not_show_another_owners_photos(telegram):
     bot, session, _, restart = telegram
     other_owner = 999
-    other, _ = restart(Settings(_env_file=None, telegram_owner_id=other_owner))
+    other, _ = restart(Settings(
+        _env_file=None, background_mode="local", telegram_owner_id=other_owner,
+    ))
     session.files["valid"] = fixture_image("red")
     await other.feed_update(bot, message(1, 100, user=other_owner, text="/new"))
     await other.feed_update(bot, message(2, 101, user=other_owner, document=file("valid")))
@@ -376,3 +381,103 @@ async def test_photo_processing_is_automatic_and_original_survives_restart(teleg
     with Image.open(BytesIO(session.uploaded[-1][0])) as preview:
         assert preview.size == (1600, 1600)
     assert await db.get(item_id) == before
+
+
+async def test_catalog_only_no_listing(telegram, monkeypatch, tmp_path):
+    from PIL import ImageDraw
+
+    from avito_worker.adapters.images import sam, studio
+
+    calls = []
+
+    class FakeGeneral:
+        def __init__(self, path, *, threads, general_only):
+            assert general_only and threads == 4
+
+        def mask(self, pixels):
+            calls.append(pixels.size)
+            mask = Image.new("L", pixels.size)
+            ImageDraw.Draw(mask).rectangle((20, 20, 80, 80), fill=255)
+            return mask
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No listing or market lookup in isolated mode")
+
+    monkeypatch.setattr(studio, "Studio", FakeGeneral)
+    monkeypatch.setattr("avito_worker.adapters.telegram.runtime.PreliminaryListings", unexpected)
+    monkeypatch.setattr("avito_worker.adapters.telegram.runtime.build_search_provider", unexpected)
+    bot, session, store, restart = telegram
+    settings = Settings(_env_file=None, photos_only=True, telegram_owner_id=OWNER,
+                        sam_weights=tmp_path)
+    dispatcher, db = restart(settings)
+    await dispatcher.feed_update(bot, message(1, 1, text="/batch"))
+    assert "/new" in session.outbound[-1].text
+    await dispatcher.feed_update(bot, message(2, 2, text="/new"))
+    done = session.outbound[-1].reply_markup.inline_keyboard[0][0].callback_data
+    item_id = (await db.get_conversation(OWNER)).item_id
+    buf = BytesIO()
+    Image.new("RGB", (100, 100), "#303030").save(buf, "PNG")
+    session.files["sample"] = buf.getvalue()
+    await dispatcher.feed_update(bot, message(3, 3, document=file("sample")))
+    await dispatcher.feed_update(bot, callback(4, done))
+    first = await db.get(item_id)
+    photo = first.photos[0]
+    assert photo.transform["grey"] == 160
+    assert photo.transform["shadow"] and photo.transform["fill"] == 0.87
+    assert photo.transform["light"] == "catalog"
+    assert photo.transform["preview_transform"]["size"] == 800
+    assert await store.read(photo.original_path) == buf.getvalue()
+    assert len(session.uploaded) == 1
+    dispatcher, db = restart(settings)
+
+    async def frame(i, mode, owner=OWNER):
+        await dispatcher.feed_update(bot, message(
+            i, i, user=owner, text=f"/frame {item_id} 1 {mode}",
+        ))
+
+    await frame(5, "keep", 999)
+    assert await db.get(item_id) == first
+    await frame(6, "keep")
+    assert (await db.get(item_id)).photos[0].transform["preserve"]
+    await frame(7, "grid")
+    assert session.outbound[-1].document.filename == "grid.jpg"
+    await frame(8, "-B4")
+    assert "AW_SAM_WEIGHTS" in session.outbound[-1].text
+    for name in sam.HASHES:
+        (tmp_path / f"{name}.onnx").touch()
+    monkeypatch.setattr(sam, "correct", lambda image, mask, mode, root: mask)
+    await frame(9, "-b4")
+    assert (await db.get(item_id)).photos[0].transform["frame"] == "-B4"
+    await frame(10, "auto")
+    assert (await db.get(item_id)).photos[0].processed_path == photo.processed_path
+    assert calls == [(100, 100)]
+
+
+async def test_photos_only_runtime_uses_separate_db_and_no_workers(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from aiogram import Dispatcher
+
+    from avito_worker.adapters.images import studio
+    from avito_worker.adapters.telegram import runtime
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Isolated run started a network service or reminder")
+
+    async def poll(dispatcher, bot, **kwargs):
+        assert {r.name for r in dispatcher.sub_routers} == {"intake", "photos"}
+
+    monkeypatch.setattr(runtime, "verify_connection", AsyncMock())
+    monkeypatch.setattr(runtime, "build_vision", unexpected)
+    monkeypatch.setattr(runtime, "run_worker", unexpected)
+    monkeypatch.setattr(runtime, "acquire_locks", lambda *args: None)
+    monkeypatch.setattr(Dispatcher, "start_polling", poll)
+    monkeypatch.setattr(studio, "Studio", lambda *args, **kwargs: object())
+    settings = Settings(
+        _env_file=None, data_dir=tmp_path, telegram_bot_token=f"{BOT}:fake-token",
+        telegram_owner_id=OWNER, ai_mode="openrouter", background_mode="local",
+        photos_only=True,
+    )
+    await runtime.run(settings)
+    assert (tmp_path / "photos-only/app.sqlite3").is_file()
+    assert not (tmp_path / "app.sqlite3").exists()

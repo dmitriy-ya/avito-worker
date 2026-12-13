@@ -211,3 +211,25 @@ async def test_album_matches_brightness_and_contrast_and_keeps_background_fixed(
     )
     assert only_dark_and_mid.photos[0].transform["tone_reference"]["median"] < 100
     assert await service.apply(only_dark_and_mid) == only_dark_and_mid
+
+
+@pytest.mark.parametrize("role", ["label", "defect"])
+async def test_catalog_skips_segmentation_for_evidence(photo_stage, role):
+    from avito_worker.adapters.images.catalog import Catalog
+
+    class UnexpectedModel:
+        def mask(self, image):
+            pytest.fail("Evidence must bypass segmentation")
+
+    db, store, _ = photo_stage
+    processor = build_image_processor()
+    service = PhotoStageService(
+        db, store, processor, catalog=Catalog(processor, UnexpectedModel()),
+    )
+    item, original = await create_item(db, store)
+    photo = item.photos[0].model_copy(update={"role": role})
+    updated = item.model_copy(update={"photos": [photo], "revision": item.revision + 1})
+    await db.save(updated, expected_revision=item.revision)
+    result = await service.apply(updated)
+    assert result.photos[0].transform["preserve_reason"] == role
+    assert await store.read(photo.original_path) == original

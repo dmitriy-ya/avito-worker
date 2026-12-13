@@ -6,12 +6,10 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from avito_worker.adapters.images.photoroom import build_segmentation
 from avito_worker.adapters.images.pillow_processor import build_image_processor
-from avito_worker.adapters.images.service import PhotoStageService
+from avito_worker.adapters.images.service import build_photo_stage
 from avito_worker.adapters.storage.files import FileArtifactStore
 from avito_worker.adapters.storage.sqlite import open_database
-from avito_worker.application.api_usage import UsageMeter
 from avito_worker.application.pipeline import Pipeline, Stage, StageInput
 from avito_worker.config import Settings
 from avito_worker.domain.errors import StaleRevisionError
@@ -77,10 +75,7 @@ def run_storage(args: argparse.Namespace, settings: Settings) -> int:
                 max_pixels=settings.max_photo_pixels,
             )
             try:
-                photos = PhotoStageService(
-                    database, store, processor,
-                    segmenter=build_segmentation(settings, UsageMeter(database.record_api_usage)),
-                )
+                photos = build_photo_stage(settings, database, store, processor)
                 prepared = await photos.apply(
                     item, force=args.force,
                 )

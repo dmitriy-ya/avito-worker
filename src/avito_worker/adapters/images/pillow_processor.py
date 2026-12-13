@@ -13,7 +13,6 @@ from avito_worker.domain.photo_tone import ToneProfile, match_tone
 
 _TRANSFORM_VERSION = 7
 _TONE_SAMPLE_SIZE = 256
-_MASK_INPUT_SIZE = 1600
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +80,7 @@ class ImageTransform:
     version: int = _TRANSFORM_VERSION
     tone_reference: ToneProfile | None = None
     background_color: tuple[int, int, int] | None = None
-    mask_source: Literal["local", "photoroom"] | None = None
+    mask_source: Literal["local"] | None = None
 
     def to_dict(self) -> dict:
         """Return a JSON-serializable record of the derivative's inputs and geometry."""
@@ -101,15 +100,14 @@ class PillowImageProcessor(ImageInspector):
 
     def process_with_preview(
         self, content: bytes, options: ImageOptions, preview_size: int,
-        *, reference: ToneProfile | None = None, cloud_mask: bytes | None = None,
+        *, reference: ToneProfile | None = None,
     ) -> tuple[ProcessedImage, ProcessedImage]:
-        processed, preview = self._process(content, options, preview_size, reference, cloud_mask)
+        processed, preview = self._process(content, options, preview_size, reference)
         return processed, preview or processed
 
     def _process(
         self, content: bytes, options: ImageOptions, preview_size: int | None,
         reference: ToneProfile | None = None,
-        cloud_mask: bytes | None = None,
     ) -> tuple[ProcessedImage, ProcessedImage | None]:
         oriented, info = self._decode(content)
         with oriented:
@@ -119,14 +117,10 @@ class PillowImageProcessor(ImageInspector):
             pixels = self._to_rgb(oriented)
             crop_box = options.crop
             strategy = "none" if crop_box is None else "explicit"
-            supplied = self.read_cloud_mask(cloud_mask) if cloud_mask else None
             frame = (
-                subject_frame(pixels, supplied if supplied is not None else alpha)
+                subject_frame(pixels, alpha)
                 if options.subject_background is not None else None
             )
-            if frame is None and supplied is not None:
-                supplied = None
-                frame = subject_frame(pixels, alpha)
             if frame is not None:
                 crop_box = frame.box
                 strategy = "subject"
@@ -186,7 +180,7 @@ class PillowImageProcessor(ImageInspector):
             info, options, pixels.size, (0, 0), crop_box, brightness, contrast,
             strategy, frame is not None, tone_reference=reference,
             background_color=background,
-            mask_source=("photoroom" if supplied is not None else "local") if frame else None,
+            mask_source="local" if frame else None,
         )
         with pixels:
             processed = self._encode(pixels, transform)
@@ -222,19 +216,17 @@ class PillowImageProcessor(ImageInspector):
         return ProcessedImage(output.getvalue(), resized_transform)
 
     def sample_tone(
-        self, content: bytes, options: ImageOptions, cloud_mask: bytes | None = None,
+        self, content: bytes, options: ImageOptions,
     ) -> ToneProfile:
         sample, info = self._decode(content, sample_size=_TONE_SAMPLE_SIZE)
         with sample, self._to_rgb(sample) as pixels:
-            mask = self.read_cloud_mask(cloud_mask) if cloud_mask else None
-            if mask is None and ("A" in sample.getbands() or "transparency" in sample.info):
+            mask = None
+            if "A" in sample.getbands() or "transparency" in sample.info:
                 mask = sample.convert("RGBA").getchannel("A")
             if options.subject_background is not None:
                 frame = subject_frame(pixels, mask)
                 if frame is not None:
                     return self._tone_profile(pixels, frame.mask)
-                if cloud_mask:
-                    mask = None
             if options.crop is not None:
                 sx = pixels.width / info.size[0]
                 sy = pixels.height / info.size[1]
@@ -253,47 +245,16 @@ class PillowImageProcessor(ImageInspector):
             with pixels.crop(box) as view:
                 return self._tone_profile(view, mask.crop(box) if mask is not None else None)
 
-    def mask_upload(self, content: bytes) -> tuple[bytes, tuple[int, int]] | None:
-        sample, _ = self._decode(content, sample_size=_TONE_SAMPLE_SIZE)
-        with sample, self._to_rgb(sample) as pixels:
-            alpha = None
-            if "A" in sample.getbands() or "transparency" in sample.info:
-                alpha = sample.convert("RGBA").getchannel("A")
-            if subject_frame(pixels, alpha) is not None:
-                return None
-        prepared = self.process(content, ImageOptions(size=_MASK_INPUT_SIZE, framing="fit"))
-        return prepared.jpeg, prepared.transform.content_size
-
-    @staticmethod
-    def read_cloud_mask(
-        data: bytes, expected_size: tuple[int, int] | None = None,
-    ) -> Image.Image | None:
-        try:
-            with Image.open(BytesIO(data), formats=["PNG"]) as source:
-                if (
-                    (expected_size is not None and source.size != expected_size)
-                    or max(source.size) > _MASK_INPUT_SIZE
-                    or source.mode not in {"1", "L", "RGB", "P"}
-                    or getattr(source, "n_frames", 1) != 1
-                ):
-                    return None
-                if source.mode in {"RGB", "P"}:
-                    red, green, blue = source.convert("RGB").split()
-                    if ImageChops.difference(red, green).getbbox() or ImageChops.difference(
-                        red, blue,
-                    ).getbbox():
-                        return None
-                    mask = red
-                else:
-                    mask = source.convert("L")
-        except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
-            return None
-        area = mask.width * mask.height
-        strong = sum(mask.histogram()[128:])
-        if not area * 0.02 <= strong <= area * 0.98:
-            mask.close()
-            return None
-        return mask
+    def catalog_input(self, content: bytes) -> Image.Image:
+        image, _ = self._decode(content)
+        with image:
+            pixels = self._to_rgb(image)
+            if "A" in image.getbands() or "transparency" in image.info:
+                opaque = Image.new("RGB", image.size, (160, 160, 160))
+                opaque.paste(pixels, mask=image.convert("RGBA").getchannel("A"))
+                pixels = opaque
+            pixels.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+            return pixels
 
     @staticmethod
     def _tone_profile(pixels: Image.Image, alpha: Image.Image | None) -> ToneProfile:

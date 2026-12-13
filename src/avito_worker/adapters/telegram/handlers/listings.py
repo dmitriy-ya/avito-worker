@@ -34,7 +34,7 @@ _PROMPTS = {FactField.SIZE: "Введите размер", FactField.CONDITION: 
 _PRICE_PROMPT = "Введите цену"
 _EDIT_PROMPT = "Опишите, что изменить"
 _ACTION_PREFIX = "list:"
-PreparePhotos = Callable[[Item, list[UUID]], Awaitable[Item]]
+PreparePhotos = Callable[[Item], Awaitable[Item]]
 SendFiles = Callable[[Message, list[str]], Awaitable[None]]
 
 _PROVIDER_ERRORS = {
@@ -157,9 +157,11 @@ class ListingMessages:
         ready: list[tuple[int | None, Item, list[str]]] = []
         for group, item in items:
             try:
-                original_ids = [photo.id for photo in item.photos]
-                if item.status == ItemStatus.PROCESSING and original_ids:
-                    item = await self.prepare_photos(item, original_ids)
+                if item.photos and (
+                    item.status == ItemStatus.PROCESSING
+                    or any(not photo.processed_path for photo in item.photos)
+                ):
+                    item = await self.prepare_photos(item)
                 current = await self.service.process(item)
                 draft = await self.service.repo.get_preliminary_draft(current)
                 if draft is None:
@@ -167,12 +169,8 @@ class ListingMessages:
                 if draft.detail_step:
                     await self.show(message, current, group)
                     continue
-                if original_ids == draft.photo_ids and all(
-                    photo.processed_path for photo in current.photos
-                ):
-                    prepared = current
-                else:
-                    prepared = await self.prepare_photos(current, draft.photo_ids)
+                # A draft selects existing outputs. It never feeds back into the renderer.
+                prepared = current
                 by_id = {photo.id: photo.processed_path for photo in prepared.photos}
                 paths = [by_id.get(photo_id) for photo_id in draft.photo_ids]
                 if not all(paths):

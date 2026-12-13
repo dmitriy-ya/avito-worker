@@ -45,11 +45,6 @@ def doctor(settings: Settings) -> tuple[dict, int]:
         checks["ai_provider"] = f"{checks['ai_provider']}_missing_configuration"
         failed = True
     checks["background_provider"] = settings.background_mode
-    try:
-        settings.validate_background_provider()
-    except ValueError:
-        checks["background_provider"] = "photoroom_missing_configuration"
-        failed = True
     checks["market_search"] = "configured_not_verified" if settings.yandex_search_api_key else "off"
     try:
         settings.validate_market_search()

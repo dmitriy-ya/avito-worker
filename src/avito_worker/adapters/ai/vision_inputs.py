@@ -43,7 +43,11 @@ class VisionImages:
         per_photo_budget = self.max_input_bytes // len(photos)
         for photo in photos:
             try:
-                content = await self.originals.read(photo.original_path)
+                # Grouping precedes the photo stage. Preserve original label evidence.
+                path = photo.original_path
+                if not grouping and photo.role not in ("label", "defect") and photo.processed_path:
+                    path = photo.processed_path
+                content = await self.originals.read(path)
                 if self.processor is not None and (
                     self.sanitize or grouping or len(content) > per_photo_budget
                 ):

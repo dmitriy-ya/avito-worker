@@ -26,8 +26,6 @@ EVENTS = {
     "listing_photo_delivery_failed",
     "listing_cards_prepared",
     "listing_queued",
-    "cloud_mask_unavailable",
-    "cloud_mask_invalid",
     "api_usage_write_failed",
 }
 

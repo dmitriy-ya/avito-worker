@@ -4,7 +4,7 @@ from avito_worker.domain.models import Item, StageName
 
 DEPENDENCIES = {
     StageName.PHOTOS: (),
-    StageName.RECOGNITION: (),
+    StageName.RECOGNITION: (StageName.PHOTOS,),
     StageName.QUESTIONS: (StageName.RECOGNITION,),
     StageName.COMPARABLES: (StageName.QUESTIONS,),
     StageName.PRICING: (StageName.COMPARABLES,),
@@ -23,7 +23,12 @@ def downstream(*stages: StageName) -> set[StageName]:
 
 
 def item_inputs(item: Item, stage: StageName) -> dict:
-    if stage in (StageName.PHOTOS, StageName.RECOGNITION):
+    if stage == StageName.RECOGNITION:
+        return {"inputs": [
+            (str(p.id), p.processed_path, p.original_path, p.sha256, p.role)
+            for p in item.photos
+        ]}
+    if stage == StageName.PHOTOS:
         return {
             "photos": [
                 (str(photo.id), photo.original_path, photo.sha256, photo.role)
@@ -44,4 +49,14 @@ def item_inputs(item: Item, stage: StageName) -> dict:
 def changed_stages(before: Item, after: Item) -> set[StageName]:
     return downstream(
         *(stage for stage in StageName if item_inputs(before, stage) != item_inputs(after, stage))
+    )
+
+
+def same_listing_inputs(before: Item, after: Item) -> bool:
+    """Keep authored copy across a render change, independently of vision cache freshness."""
+    return (
+        before.facts == after.facts
+        and before.purchase_price == after.purchase_price
+        and before.status == after.status
+        and item_inputs(before, StageName.PHOTOS) == item_inputs(after, StageName.PHOTOS)
     )

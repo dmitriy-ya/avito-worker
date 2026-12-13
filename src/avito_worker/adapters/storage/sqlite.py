@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from avito_worker.application.api_usage import ApiUsage
-from avito_worker.application.dependencies import changed_stages, downstream
+from avito_worker.application.dependencies import changed_stages, downstream, same_listing_inputs
 from avito_worker.application.queue import QueuePolicy
 from avito_worker.application.reminders import ReminderClaim
 from avito_worker.domain.batches import Batch, PreliminaryDraft
@@ -278,7 +278,7 @@ class Database:
                 old_item = self._get(connection, item.id)
                 self._write_item(connection, item, expected_revision)
                 if run.stage == StageName.PHOTOS and item.status == ItemStatus.PRELIMINARY:
-                    if changed_stages(old_item, item) <= {StageName.EXPORT}:
+                    if same_listing_inputs(old_item, item):
                         draft_row = connection.execute(
                             "SELECT data FROM preliminary_drafts "
                             "WHERE item_id = ? AND item_revision = ?",
