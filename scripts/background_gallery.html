@@ -15,13 +15,14 @@ dialog{max-width:min(95vw,960px);width:100%;max-height:96dvh;border:0;border-rad
 <main>
 <header><div><div class="eyebrow">Фото вещей &nbsp; / &nbsp; Исследование 03</div><h1>Свет, тень и фон</h1></div>
 <button id="votes">☆ Мой выбор</button></header>
-<p>20 снимков · 12 вариантов оформления. Выберите вещь, затем нажмите на фото для сравнения. Звезда сохраняет один выбор на вещь.</p>
-<div id="strip"></div><hr>
+<p><span id="summary"></span> Выберите вещь, затем нажмите на фото для сравнения. Звезда сохраняет один выбор на вещь.</p>
+<div class="tools"><button id="mode">Вся серия</button><select id="style" aria-label="Фон всей серии" hidden></select><span id="seriesNote"></span></div>
+<div id="single"><div id="strip"></div><hr>
 <div class="row"><div class="tools"><button id="prev" aria-label="Назад">←</button><h2 id="count"></h2><button id="next" aria-label="Вперёд">→</button><a id="orig" target="_blank">Исходник ↗</a></div>
 <button class="cta" id="pair">Сравнить ползунком</button></div>
 <nav id="tabs"></nav><p id="note"></p>
-<div id="grid"></div>
-<footer><hr><p>BiRefNet General · «Каталог» · 87% · экспорт 1600 × 1600. Маска и положение вещи зафиксированы для всех вариантов одного снимка.</p>
+</div><div id="grid"></div>
+<footer><hr><p>BiRefNet General · «Каталог» · 87% · экспорт 1600 × 1600. При замене фона маска и положение вещи одинаковы для всех вариантов одного снимка.</p>
 <p>← → переключают снимки. В сравнении двигайте разделитель по фото. По ссылкам под ним открываются JPEG полного разрешения.</p><div id="hint"></div></footer>
 </main>
 <dialog id="modal">
@@ -41,17 +42,40 @@ const groups=[
  ['Светлый пол · до / после','FG','Сравните фактуру ткани и яркость светлых участков.','FG'],
  ['Тёмный пол · до / после','HI','Проверьте, остались ли различимыми складки на тёмных вещах.','HI']
 ];
-let i=0,g=0,picks={};
-const storageKey='aw-bg-research-v1';
+const extended=!!info.M;
+if(extended){
+ groups[0]=['Все варианты','FIMNOKPHJLABCDEG','F — светлый ламинат, I — тёмный после коррекции. Нажмите на вариант для сравнения с F.','FI'];
+ groups.splice(1,0,
+  ['Матовая бумага','KMNOP','K — прежняя бумага. M, N, O — три уровня яркости при одинаковом градиенте. В P коррекция после сборки.','KN'],
+  ['Финалисты','FINO','Два ламината и два тёмных оттенка бумаги.','FN'],
+  ['Новые оттенки','MNO','Тот же рисунок света и зерна. Отличается только яркость.','NO']);
+}
+$('summary').textContent=data.length+' снимков · '+Object.keys(info).length+' вариантов оформления.';
+const total=data.filter(([,row])=>!row.keep).length;
+let i=0,g=0,picks={},series=false;
+$('style').innerHTML=Object.keys(info).sort().map(k=>'<option value="'+k+'">'+k+' · '+info[k][0]+'</option>').join('');
+$('style').value='F';
+$('mode').onclick=()=>{series=!series;render()};
+$('style').onchange=render;
+const storageKey=extended?'aw-bg-final':'aw-bg-research-v1';
 try{
  const saved=JSON.parse(localStorage.getItem(storageKey)||'{}');
  for(const [id,m] of data)if(!m.keep && Object.hasOwn(info,saved[id]))picks[id]=saved[id]
 }catch{}
 const current=()=>data[i][0], keep=()=>!!data[i][1].keep;
-const path=(key,sm=false)=>current()+'/'+key+(sm?'-sm':'')+'.jpg';
+function path(key,sm=false,j=i){
+ const [id,m]=data[j];
+ const prefix=m.prior && !'MNOP'.includes(key)?'../'+m.prior+'/':'';
+ return prefix+id+'/'+key+(sm?'-sm':'')+'.jpg';
+}
+function nameOf(id){
+ const labels={'01':'Куртка','02':'Свитер','03':'Джинсы','04':'Джинсы · пояс','05':'Куртка · плечи','06':'Свитер','07':'Джинсы · карман','08':'Куртка · ворот','09':'Джинсы · деталь'};
+ return labels[id]?id+' · '+labels[id]:'IMG_'+id;
+}
 const title=k=>k==='source'?'Исходник':k+' · '+(keep()?'Кроп':info[k][0]+('EGI'.includes(k)?' · после':''));
 const options=()=>keep()?['A']:Object.keys(info).sort();
 const nudge=step=>{
+ if(series)return;
  const previous=keep();
  i=(i+step+data.length)%data.length;
  render();
@@ -69,15 +93,28 @@ function choose(key){
 }
 function render(){
  let n=current(), keys=keep()?['A']:[...groups[g][1]];
- $('count').textContent='IMG_'+n+' · '+(i+1)+' / '+data.length;
+ $('count').textContent=nameOf(n)+' · '+(i+1)+' / '+data.length;
  $('orig').href=path('source');
- $('votes').textContent='☆ Мой выбор · '+Object.keys(picks).length+' / 17';
- $('strip').innerHTML=data.map(([id,m],j)=>`<button data-index="${j}" class="${i===j?'active':''}" title="IMG_${id}${m.keep?' · исходный фон':''}"><img src="${id}/A-sm.jpg" alt="">${id}${picks[id]?'<i>'+picks[id]+'</i>':''}</button>`).join('');
+ $('votes').textContent='☆ Мой выбор · '+Object.keys(picks).length+' / '+total;
+ $('single').hidden=series;
+ $('style').hidden=!series;
+ $('mode').textContent=series?'← К вариантам':'Вся серия';
+ $('seriesNote').textContent=series?'Выберите фон для всех снимков. Нажмите на фото, чтобы открыть его варианты.':'';
+ if(series){
+  const k=$('style').value;
+  $('grid').innerHTML=data.map(([id,m],j)=>`<article><button class="open" data-n="${j}"><img src="${path(m.keep?'A':k,true,j)}" alt="${nameOf(id)}"></button><div class="row"><b>${nameOf(id)}</b><small>${m.keep?'Кроп':k}</small></div><p>${m.detail?'Крупный план · эксперимент':m.keep?'Фон сохранён':m.prior||!extended?'':'Новый снимок'}</p></article>`).join('');
+  document.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{i=+b.dataset.n;series=false;g=0;render();window.scrollTo(0,0)});
+  return;
+ }
+ $('strip').innerHTML=data.map(([id,m],j)=>`<button data-index="${j}" class="${i===j?'active':''}" title="IMG_${id}${m.keep?' · исходный фон':''}"><img src="${path(m.keep?'A':'F',true,j)}" alt="">${id}${picks[id]?'<i>'+picks[id]+'</i>':''}</button>`).join('');
  $('strip').querySelectorAll('button').forEach(b=>b.onclick=()=>{i=+b.dataset.index;render()});
  const el=$('strip').children[i];$('strip').scrollLeft=el.offsetLeft-$('strip').offsetLeft-$('strip').clientWidth/2+el.clientWidth/2;
  $('tabs').innerHTML=keep()?'':groups.map(([label],j)=>`<button class="${j===g?'active':''}">${label}</button>`).join('');
  $('tabs').querySelectorAll('button').forEach((b,j)=>b.onclick=()=>{g=j;render();$('tabs').children[g].scrollIntoView({block:'nearest',inline:'nearest'})});
  $('note').textContent=keep()?'Исходный фон сохранён. Здесь только оригинал и центральный кроп без полей.':groups[g][2]+(n==='5350'?' На фото несколько вещей. Проверьте общую маску.':'');
+ if(data[i][1].detail)$('note').textContent='Крупный план. A — штатный кроп. В остальных вариантах экспериментально заменён видимый фон без изменения масштаба.';
+ if(['02','06'].includes(n))$('note').textContent+=' У рукавов свитера видны остатки исходного фона.';
+ if(n==='05')$('note').textContent+=' У воротника осталась часть исходного фона.';
  if(keep())keys.unshift('source');
  $('grid').innerHTML=keys.map(k=>{
  const [label,desc]=keep()?(k==='source'?['Исходник','До кадрирования']:['Центральный кроп','Фон сохранён']):info[k], picked=picks[n]===k;
@@ -96,9 +133,9 @@ function openPair(a,b){
 function sync(){
  const a=$('left').value,b=$('right').value;
  $('front').src=$('link1').href=path(a);$('back').src=$('link2').href=path(b);
- $('link1').textContent=title(a)+' ↗';$('link2').textContent=title(b)+' ↗';$('id').textContent='IMG_'+current();
+ $('link1').textContent=title(a)+' ↗';$('link2').textContent=title(b)+' ↗';$('id').textContent=nameOf(current());
  const pair=[a,b].sort().join('');
- $('shift').textContent=['DE','FG','HI'].includes(pair)?'Изменение яркости вещи после сборки · '+data[i][1].shifts[pair[1]][0]+' / 255':'';
+ $('shift').textContent=['DE','FG','HI','OP'].includes(pair)?'Изменение яркости вещи после сборки · '+data[i][1].shifts[pair[1]][0]+' / 255':'';
 }
 function move(){$('compare').style.setProperty('--pos',$('slide').value+'%')}
 $('slide').oninput=move;

@@ -7,12 +7,13 @@ from background_study import OUT, VARIANTS
 from PIL import Image
 
 
-def build():
-    metrics = json.loads((OUT / "metrics.json").read_text())
+def build(out=OUT, variants=VARIANTS):
+    metrics = json.loads((out / "metrics.json").read_text())
     for number, row in metrics.items():
-        for key in ["source", *(["A"] if "keep" in row else VARIANTS)]:
+        for key in ["source", *(["A"] if "keep" in row else variants)]:
+            root = out.parent / row["prior"] if "prior" in row and key not in "MNOP" else out
             for suffix in ["", "-sm"]:
-                with Image.open(OUT / number / f"{key}{suffix}.jpg") as im:
+                with Image.open(root / number / f"{key}{suffix}.jpg") as im:
                     if key != "source":
                         side = 520 if suffix else 1600
                         if im.size != (side, side):
@@ -20,9 +21,9 @@ def build():
                     im.verify()
     template = Path(__file__).with_name("background_gallery.html").read_text()
     page = template.replace("__DATA__", json.dumps(list(metrics.items()))).replace(
-        "__VARIANTS__", json.dumps(VARIANTS, ensure_ascii=False)
+        "__VARIANTS__", json.dumps(variants, ensure_ascii=False)
     )
-    (OUT / "index.html").write_text(page)
+    (out / "index.html").write_text(page)
 
 
 if __name__ == "__main__":

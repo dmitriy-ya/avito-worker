@@ -69,8 +69,8 @@ def shade(alpha, layers):
     return light.convert("RGB")
 
 
-def save(n, key, im):
-    folder = OUT / n
+def save(n, key, im, *, out=OUT):
+    folder = out / n
     folder.mkdir(exist_ok=True, parents=True)
     im.save(folder / f"{key}.jpg", quality=95, subsampling=0)
     im = im.copy()
@@ -78,47 +78,67 @@ def save(n, key, im):
     im.save(folder / f"{key}-sm.jpg", quality=87)
 
 
-def render(n, wood):
+def study_inputs(n):
     im = source(n)
-    save(n, "source", im)
     if n in CONTEXT:
         with Image.open(f"data/benchmark/IMG_{n}.png") as m:
             alpha = m.convert("L")
     else:
         alpha = get_mask(n, "general")
+    return im, alpha
+
+
+def render(n, wood, *, out=OUT, inputs=None, papers=None, test_edges=False, reuse=False):
+    im, alpha = inputs or study_inputs(n)
+
+    def export(key, image):
+        if not reuse or key in "MNOP":
+            save(n, key, image, out=out)
+
+    export("source", im)
     reason = preserve_reason(alpha)
     control, stats = finish(im, alpha, RECIPE, preserve=bool(reason))
-    save(n, "A", control)
-    if reason:
+    export("A", control)
+    if reason and not test_edges:
         return {"keep": reason}
-    bounds = _subject_bounds(im, alpha, RECIPE)
+    bounds = stats["crop_box"] if reason else _subject_bounds(im, alpha, RECIPE)
 
     def square(img):
+        if reason:
+            return img.resize(SIZE, Image.Resampling.LANCZOS, box=tuple(bounds))
         return img.transform(SIZE, Image.Transform.EXTENT, bounds, Image.Resampling.BICUBIC)
 
     raw, a = square(im), square(alpha)
-    lit, _ = apply_light(raw, a, RECIPE)
+    if reason:
+        lit = control
+        stats["grey"] = 160 if stats["median_out"] < 136 or stats["p05"] < 32 else 76
+    else:
+        lit, _ = apply_light(raw, a, RECIPE)
     flat = Image.new("RGB", SIZE, (stats["grey"],) * 3)
     strong = Image.new("L", SIZE)
     strong.paste(a, (0, round(SIDE * 0.009)))
     strong = strong.filter(ImageFilter.GaussianBlur(SIDE * 0.011)).point(lambda v: round(v * 0.40))
     single = flat.copy()
     single.paste((12, 12, 12), (0, 0, SIDE, SIDE), strong)
-    save(n, "B", Image.composite(lit, single, a))
+    export("B", Image.composite(lit, single, a))
     shadow = shade(a, [(2, 4, 5, 0.42), (10, 17, 26, 0.31)])
     gradient, muted, paper = surface(stats["grey"], wood)
     short = shade(a, [(1, 2, 3, 0.46), (4, 7, 16, 0.26)])
-    save(n, "L", Image.composite(lit, ImageChops.multiply(muted, short), a))
+    export("L", Image.composite(lit, ImageChops.multiply(muted, short), a))
     metrics = {"grey": stats["grey"], "shifts": {}}
+    if reason:
+        metrics["detail"] = reason
     core = np.asarray(a.filter(ImageFilter.GaussianBlur(4))) >= 253
     reference = np.asarray(lit.convert("L"))[core].astype(float)
-    for key, bg in zip("CDFHJK", [flat, gradient, *wood, muted, paper], strict=True):
+    surfaces = dict(zip("CDFHJK", [flat, gradient, *wood, muted, paper], strict=True))
+    surfaces.update(papers or {})
+    for key, bg in surfaces.items():
         base = ImageChops.multiply(bg, shadow)
-        save(n, key, Image.composite(lit, base, a))
-        if key in "DFH":
+        export(key, Image.composite(lit, base, a))
+        if key in "DFHO":
             post = chr(ord(key) + 1)
             corrected, _ = apply_light(Image.composite(raw, base, a), ALL, RECIPE)
-            save(n, post, corrected)
+            export(post, corrected)
             delta = np.asarray(corrected.convert("L"))[core] - reference
             metrics["shifts"][post] = [
                 round(float(f(delta)), 2)
