@@ -1,12 +1,10 @@
 # Report 2 · Свет, фон и композиция одежды
 
-12 декабря 2026 · [Галерея](../data/study2/index.html) · [20 JPEG](../data/study2/final.zip) · [Вся галерея ZIP](../data/study2/comparison.zip) · [Первый опыт](PHOTO_STUDY.md)
+12 декабря 2026 · Архив исследования · [Первый опыт](PHOTO_STUDY.md) · [Итоговый фон R](PAPER_FINAL.md)
 
 **Мой выбор для этой серии — BiRefNet General, свет «Каталог», оптическое центрирование на 87% и адаптивный серый фон.** SAM 2 Tiny стоит держать для правок по точкам. На сложных сценах переход с Lite на General дал больше пользы, чем усиление коррекции. Затраты на API во втором опыте — $0. Фото обрабатывались локально на CPU. В боте поведение не менялось.
 
-## Как читать результаты
-
-В галерее сверху каждой карточки — нормализованный исходник и отобранный результат. Кнопка «Только итоги» скрывает эксперименты. Щелчок по варианту открывает его рядом с исходником с увеличением до 300%. Для оценки краёв смотрите полный JPEG. Архив галереи нужно распаковать с сохранением каталогов.
+## Условия сравнения
 
 Использованы те же 20 кадров из первого исследования, включая разные ракурсы одной вещи. Вход — подготовленные тогда JPEG до 2400 пикселей по длинной стороне. Показанный исходник повторно сохранён для галереи. Оригиналы в data/photos не менялись. 4629 повёрнут вручную на 90° против часовой стрелки. 4317, 4324, 5344 — детали, 5350 — группа. Их **заранее отметили вручную**. Весь кадр сохраняется с мягким светом и полями при необходимости. Ни одной модели не приписывается автоматическое распознавание этих случаев.
 
@@ -53,32 +51,9 @@
 2. Перед вырезкой дать выбор «вещь / деталь / группа». После неё сохранять маску, показывать исходник рядом с результатом и давать регулировать фон без повторного запуска модели.
 3. Для спорных контуров пробовать SAM по кликам только в отмеченной зоне. На новой партии измерить число кадров, принятых без исправлений, и время человека. Проверить подбор фона по яркости вдоль контура и единый фон для разных ракурсов одной вещи.
 
-## Повторение из корня проекта
+## Модели и контрольные суммы
 
-Для второй галереи нужны подготовленные source и masksbiref в data/photo-study из [первого исследования](PHOTO_STUDY.md). Для новой отрисовки уже есть маски. Локальные данные, веса и архивы исключены из Git.
-
-```sh
-uv sync --frozen --extra dev
-.venv/bin/python scripts/study_render.py
-.venv/bin/python scripts/study_gallery.py
-open data/study2/index.html
-```
-
-Для повторного инференса используйте пустой каталог data/study2, предварительно сохранив предыдущий набор отдельно. Существующие PNG пропускаются по имени, автоматической проверки свежести кеша в исследовательском скрипте нет. Для полного повтора нужны исходные фото той же серии в data/photos. Если source и masksbiref уже подготовлены, пропустите prepare, загрузку Lite и команду lite. Команды для чистого запуска перед отрисовкой приведены ниже.
-
-```sh
-mkdir -p data/study2
-.venv/bin/python scripts/study2.py prepare
-curl -fL https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx -o data/photo-study/biref.onnx
-.venv/bin/python scripts/study2.py lite
-curl -fL https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-epoch_244.onnx -o data/study2/general.onnx
-for model in encoder decoder; do
-  curl -fL "https://huggingface.co/SharpAI/sam2-hiera-tiny-onnx/resolve/main/$model.onnx" -o "data/study2/$model.onnx"
-done
-.venv/bin/python scripts/study2.py general
-.venv/bin/python scripts/study2.py sam
-.venv/bin/python scripts/study2.py refined
-```
+Код экспериментов остался в истории Git до внедрения R. [Рабочая инструкция](PHOTO_PIPELINE.md) описывает установку General и SAM 2.
 
 [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) · [Модель General в rembg](https://github.com/danielgatis/rembg/blob/main/rembg/sessions/birefnet_general.py) · [SAM 2 от Meta](https://github.com/facebookresearch/sam2) · [Использованный сторонний экспорт Tiny в ONNX](https://huggingface.co/SharpAI/sam2-hiera-tiny-onnx/tree/main).
 

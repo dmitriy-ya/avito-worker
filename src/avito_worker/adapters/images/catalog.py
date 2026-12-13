@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 
 from avito_worker.adapters.images import sam
-from avito_worker.adapters.images.finishing import Recipe, finish
+from avito_worker.adapters.images.finishing import finish
 from avito_worker.adapters.images.pillow_processor import PillowImageProcessor
 from avito_worker.application.stages.photos import RenderedPhoto
 
@@ -68,9 +68,7 @@ class Catalog:
                         raise ValueError("SAM is not configured")
                     alpha = sam.correct(pixels, alpha, frame, self.sam_root)
                 reason = None if frame else preserve_reason(alpha)
-            output, stats = finish(
-                pixels, alpha, Recipe(light="catalog", two_greys=True), preserve=bool(reason)
-            )
+            output, stats = finish(pixels, alpha, preserve=bool(reason))
             stats.update(
                 frame=frame,
                 provider=self.version,

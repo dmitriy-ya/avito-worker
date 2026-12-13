@@ -1,150 +1,140 @@
-"""Reproducible, mask-aware studio lighting and placement. No model or disk access."""
+"""Catalog R. Pure, deterministic rendering from oriented RGB pixels and a General mask."""
 
-from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
+
+SIDE = 1600
+PAPER_LEVEL = 78
 
 
-@dataclass(frozen=True)
-class Recipe:
-    light: str = "balanced"
-    background: int | None = None
-    framing: str = "optical"
-    size: int = 1600
-    two_greys: bool = False
-
-
-def _subject_bounds(image, alpha, recipe):
+def _subject_bounds(image, alpha):
     box = alpha.point(lambda x: 255 if x >= 128 else 0).getbbox()
     if not box:
         raise ValueError("Empty subject")
     left, top, right, bottom = box
-    fill = {"tight": 0.94, "box": 0.84, "optical": 0.87}[recipe.framing]
+    fill = 0.87
     extent = max(right - left, bottom - top) / fill
     cx, cy = (right + left) / 2, (top + bottom) / 2
-    if recipe.framing == "optical":
-        y, x = np.nonzero(np.asarray(alpha.resize((160, 160))) >= 128)
-        if x.size:
-            # Limited optical shift keeps the shorter margin at least 4% of the square.
-            cx += float(
-                np.clip(
-                    ((x.mean() + 0.5) * image.width / 160 - cx) * 0.30,
-                    -0.024 * extent,
-                    0.024 * extent,
-                )
+    y, x = np.nonzero(np.asarray(alpha.resize((160, 160))) >= 128)
+    if x.size:
+        # Limited optical shift keeps the shorter margin at least 4% of the square.
+        cx += float(
+            np.clip(
+                ((x.mean() + 0.5) * image.width / 160 - cx) * 0.30,
+                -0.024 * extent,
+                0.024 * extent,
             )
-            cy += float(
-                np.clip(
-                    ((y.mean() + 0.5) * image.height / 160 - cy) * 0.30 + 0.009 * extent,
-                    -0.024 * extent,
-                    0.024 * extent,
-                )
+        )
+        cy += float(
+            np.clip(
+                ((y.mean() + 0.5) * image.height / 160 - cy) * 0.30 + 0.009 * extent,
+                -0.024 * extent,
+                0.024 * extent,
             )
+        )
     return (cx - extent / 2, cy - extent / 2, cx + extent / 2, cy + extent / 2)
 
 
-def finish(image, alpha, recipe=Recipe(), *, preserve=False):
+@lru_cache(maxsize=1)
+def _paper(side):
+    """Read-only surface shared across exports. Keep the RNG independent of global state."""
+    y, x = np.ogrid[0 : 1 : complex(side), 0 : 1 : complex(side)]
+    light = np.exp(-((x - 0.18) ** 2 + (y - 0.14) ** 2) / 0.48)
+    tone = 52 * (light - 0.5) + np.random.default_rng(42).normal(0, 2.2, (side, side))
+    rgb = np.rint(tone[:, :, None] + PAPER_LEVEL + [4, 2, -2])
+    return Image.fromarray(rgb.clip(0, 255).astype("uint8"))
+
+
+def _background(alpha):
+    scale = alpha.width / SIDE
+    light = Image.new("L", alpha.size, 255)
+    # Contact and diffuse shadows, with the key light above and to the left.
+    for dx, dy, radius, strength in [(2, 4, 5, 0.42), (10, 17, 26, 0.31)]:
+        layer = Image.new("L", alpha.size)
+        layer.paste(alpha, (round(dx * scale), round(dy * scale)))
+        blurred = layer.filter(ImageFilter.GaussianBlur(radius * scale))
+        attenuation = blurred.point(lambda v: 255 - round(strength * v))
+        light = ImageChops.multiply(light, attenuation)
+    return ImageChops.multiply(_paper(alpha.width), light.convert("RGB"))
+
+
+def _catalog_light(rgb, *, local):
+    """Meter the assembled scene once. A common channel gain preserves textile hues."""
+    luminance = ImageOps.grayscale(rgb)
+    y = np.asarray(luminance, dtype=np.float32)
+    p5, mid, p95 = np.percentile(y, [5, 50, 95])
+    strength = float(np.clip((154 - mid) / 140, 0.08, 1)) * 0.62
+    gain = 1 + strength * (1 - y / 255) ** 1.65
+    if local:
+        field = (
+            luminance.resize((64, 64))
+            .filter(ImageFilter.GaussianBlur(6))
+            .resize(rgb.size, Image.Resampling.BILINEAR)
+        )
+        illumination = np.asarray(field, dtype=np.float32)
+        gain *= np.clip(1 + (mid - illumination) * 0.0014, 0.90, 1.12)
+    pixels = np.asarray(rgb, dtype=np.float32)
+    lift = float(np.clip((218 - p95) / 180, 0, 0.42)) * 0.52
+    gain *= 1 + lift * np.minimum(y / 80, 1) * (1 - (y / 255) ** 3)
+    gain = np.minimum(gain, 255 / np.maximum(pixels.max(axis=2), 1))
+    corrected = Image.fromarray(np.rint(pixels * gain[:, :, None]).clip(0, 255).astype("uint8"))
+    return corrected, dict(
+        white=[1.0, 1.0, 1.0],
+        median_in=float(mid),
+        median_out=float(np.median(np.asarray(ImageOps.grayscale(corrected)))),
+        p05=float(p5),
+        p95=float(p95),
+    )
+
+
+def _relight(raw, scene, corrected, mask):
+    # Reconstruct the common RGB gain of Catalog, including the highlight cap.
+    # This avoids applying alpha twice to pixels on the garment boundary.
+    before = np.asarray(scene).max(axis=2)
+    after = np.asarray(corrected).max(axis=2)
+    gain = after.astype(np.float32) / np.maximum(before, 1)
+    rgb = np.asarray(raw, dtype=np.float32) * gain[..., None]
+    result = Image.fromarray(np.rint(rgb).clip(0, 255).astype("uint8"))
+    return Image.composite(corrected, result, mask.point(lambda v: 255 if v == 255 else 0))
+
+
+def _composite(raw, alpha):
+    background = _background(alpha)
+    scene = Image.composite(raw, background, alpha)
+    corrected, stats = _catalog_light(scene, local=True)
+    garment = _relight(raw, scene, corrected, alpha)
+    return Image.composite(garment, background, alpha), stats
+
+
+def finish(image, alpha, *, preserve=False, side=SIDE):
     if image.size != alpha.size or image.mode != "RGB" or alpha.mode != "L":
         raise ValueError("RGB source and same-size L mask required")
-    if recipe.light not in (
-        "original",
-        "balanced",
-        "bright",
-        "studio",
-        "catalog",
-    ) or recipe.framing not in ("optical", "tight", "box"):
-        raise ValueError("Invalid recipe")
-    if recipe.background is not None and not 0 <= recipe.background <= 255:
-        raise ValueError("Invalid grey level")
-    side = recipe.size
     if preserve:
-        # Keep the original background. Crop before lighting so discarded edges
-        # cannot affect the exposure or introduce synthetic pixels.
         extent = min(image.size)
         x = (image.width - extent) // 2
         y = (image.height - extent) // 2
         bounds = (x, y, x + extent, y + extent)
         rgb = image.resize((side, side), Image.Resampling.LANCZOS, box=bounds)
-        a = Image.new("L", rgb.size, 255)
+        canvas, stats = _catalog_light(rgb, local=False)
+        box = [0, 0, side, side]
     else:
-        bounds = _subject_bounds(image, alpha, recipe)
+        bounds = _subject_bounds(image, alpha)
 
         def square(im):
             return im.transform(
                 (side, side), Image.Transform.EXTENT, bounds, Image.Resampling.BICUBIC
             )
 
-        rgb = square(image)
         a = square(alpha)
-    luminance = ImageOps.grayscale(rgb)
-    y = np.asarray(luminance, dtype=np.float32)
-    inside = np.asarray(a) > 127
-    p5, mid, p95 = np.percentile(y[inside], [5, 50, 95])
-    # Lift shadows with one shared RGB multiplier. Cap at channel headroom.
-    white = np.ones(3)
-    if recipe.light != "original":
-        strong = recipe.light == "bright"
-        strength = float(np.clip((154 - mid) / 140, 0.08, 1)) * (1.15 if strong else 0.62)
-        gain = 1 + strength * (1 - y / 255) ** 1.65
-        if not preserve:
-            # Estimate smooth illumination without letting background pixels darken the edges.
-            def blur(im):
-                return np.asarray(
-                    im.resize((64, 64))
-                    .filter(ImageFilter.GaussianBlur(6))
-                    .resize((side, side), Image.Resampling.BILINEAR),
-                    dtype=np.float32,
-                )
-
-            local = (
-                blur(Image.composite(luminance, Image.new("L", a.size), a))
-                * 255
-                / np.maximum(blur(a), 1)
-            )
-            gain *= np.clip(1 + (mid - local) * (0.0025 if strong else 0.0014), 0.90, 1.12)
-        pixels = np.asarray(rgb, dtype=np.float32)
-        if recipe.light in ("studio", "catalog"):
-            # Trial only. A light, nearly achromatic textile may still be cream.
-            neutral = inside & (y > 112) & (y < 240) & (np.ptp(pixels, axis=2) < 0.10 * y)
-            if recipe.light == "studio" and neutral.sum() > 0.035 * inside.sum():
-                sample = np.median(pixels[neutral], axis=0)
-                white = np.clip(sample.mean() / sample, 0.968, 1.032)
-                pixels *= white.astype(np.float32)
-            # Anchor exposure to the lighter fabric, avoiding the darkest blacks.
-            lift = float(np.clip((218 - p95) / 180, 0, 0.42))
-            if recipe.light == "catalog":
-                lift *= 0.52
-            gain *= 1 + lift * np.minimum(y / 80, 1) * (1 - (y / 255) ** 3)
-        gain = np.minimum(gain, 255 / np.maximum(pixels.max(axis=2), 1))
-        rgb = Image.fromarray(np.rint(pixels * gain[:, :, None]).clip(0, 255).astype("uint8"))
-    after = float(np.median(np.asarray(ImageOps.grayscale(rgb))[inside]))
-    canvas = rgb
-    grey = None
-    if not preserve:
-        grey = recipe.background
-        if grey is None:
-            grey = 222 if after < 100 else (192 if after < 136 else 76)
-            if after >= 136 and p5 < 32:
-                grey = 160  # Preserve dark sleeves on a light body.
-            if recipe.two_greys:
-                grey = 76 if after >= 136 and p5 >= 32 else 160
-        canvas = Image.new("RGB", a.size, (grey,) * 3)
-        shadow = Image.new("L", a.size)
-        shadow.paste(a, (0, round(side * 0.009)))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(side * 0.011)).point(
-            lambda p: round(p * 0.21)
-        )
-        canvas.paste((12, 12, 12), (0, 0, side, side), shadow)
-        canvas.paste(rgb, mask=a)
+        canvas, stats = _composite(square(image), a)
+        box = list(a.point(lambda v: 255 if v >= 128 else 0).getbbox())
     return canvas, dict(
-        white=white.tolist(),
-        grey=grey,
-        median_in=float(mid),
-        median_out=after,
-        p05=float(p5),
-        p95=float(p95),
-        box=list(a.point(lambda v: 255 if v >= 128 else 0).getbbox()),
+        **stats,
+        grey=None if preserve else PAPER_LEVEL,
+        background="original" if preserve else "charcoal_paper_r",
+        box=box,
         preserve=preserve,
         crop_box=list(bounds) if preserve else None,
     )

@@ -27,7 +27,7 @@ def _serve(conn, weights, threads):
                 from avito_worker.adapters.images.studio import Studio
 
                 if session is None:
-                    session = Studio(weights, threads=threads, general_only=True)
+                    session = Studio(weights, threads=threads)
                 result = session.mask(Image.frombytes("RGB", size, pixels))
                 del pixels
                 code = None

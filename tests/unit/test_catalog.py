@@ -2,7 +2,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from avito_worker.adapters.images.catalog import preserve_reason
-from avito_worker.adapters.images.finishing import Recipe, finish
+from avito_worker.adapters.images.finishing import finish
 from avito_worker.adapters.images.sam import patch, point
 from avito_worker.adapters.images.studio import Studio
 
@@ -11,7 +11,7 @@ def test_rejects_wrong_weights_before_loading(tmp_path):
     path = tmp_path / "model.onnx"
     path.write_bytes(b"not general")
     with pytest.raises(ValueError, match="General"):
-        Studio(path, general_only=True)
+        Studio(path)
 
 
 def test_close_up_small_and_clipped_are_preserved():
@@ -20,17 +20,6 @@ def test_close_up_small_and_clipped_are_preserved():
     ImageDraw.Draw(alpha).rectangle((0, 0, 100, 100), fill=255)
     assert preserve_reason(alpha) == "clipped"
     assert preserve_reason(Image.new("L", alpha.size, 255)) == "close_up"
-
-
-@pytest.mark.parametrize(("color", "grey"), [(20, 160), (120, 160), (220, 76)])
-def test_two_greys_and_shadow(color, grey):
-    im = Image.new("RGB", (200, 200), (color,) * 3)
-    alpha = Image.new("L", im.size)
-    ImageDraw.Draw(alpha).rectangle((40, 40, 159, 159), fill=255)
-    out, stats = finish(im, alpha, Recipe(light="original", size=400, two_greys=True))
-    assert stats["grey"] == grey
-    assert out.getpixel((0, 0)) == (grey,) * 3
-    assert out.getpixel((200, 374))[0] < out.getpixel((200, 19))[0] < grey
 
 
 def test_sam_edits_are_local_and_directional():
@@ -51,9 +40,9 @@ def test_off_center_subject_is_centered_and_detail_keeps_context():
     mask = Image.new("L", source.size)
     ImageDraw.Draw(mask).rectangle((170, 15, 229, 144), fill=255)
     source.paste("red", (170, 15, 230, 145))
-    result, _ = finish(source, mask, Recipe("original", 160))
+    result, _ = finish(source, mask)
     assert result.size == (1600, 1600)
     assert result.getpixel((800, 800)) == (255, 0, 0)
-    assert result.getpixel((10, 800)) == (160, 160, 160)
-    detail, _ = finish(source, mask, Recipe("original", 160), preserve=True)
+    assert result.getpixel((10, 800)) != result.getpixel((1590, 800))
+    detail, _ = finish(source, mask, preserve=True)
     assert detail.getpixel((800, 800)) == (0, 0, 255)

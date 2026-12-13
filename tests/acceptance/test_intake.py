@@ -423,7 +423,9 @@ async def test_catalog_only_no_listing(telegram, monkeypatch, tmp_path):
     await dispatcher.feed_update(bot, callback(4, done))
     first = await db.get(item_id)
     photo = first.photos[0]
-    assert photo.transform["grey"] == 160
+    assert photo.transform["grey"] == 78
+    assert photo.transform["background"] == "charcoal_paper_r"
+    assert photo.transform["preview_transform"]["background"] == "charcoal_paper_r"
     assert photo.transform["shadow"] and photo.transform["fill"] == 0.87
     assert photo.transform["light"] == "catalog"
     assert photo.transform["preview_transform"]["size"] == 800
