@@ -237,7 +237,10 @@ async def test_catalog_skips_segmentation_for_evidence(photo_stage, role):
     assert await store.read(photo.original_path) == original
 
 
-async def test_catalog_upgrade_reuses_manual_frame_but_rebuilds_export(photo_stage, monkeypatch):
+@pytest.mark.parametrize("version", ["general244-catalog-v1", "general244-catalog-v2"])
+async def test_catalog_upgrade_reuses_manual_frame_but_rebuilds_export(
+    photo_stage, monkeypatch, version,
+):
     from avito_worker.adapters.images import service
     from avito_worker.adapters.images.catalog import Catalog
 
@@ -250,12 +253,12 @@ async def test_catalog_upgrade_reuses_manual_frame_but_rebuilds_export(photo_sta
     catalog = Catalog(processor, UnexpectedModel())
     item, _ = await create_item(db, store)
     with monkeypatch.context() as patch:
-        patch.setattr(service, "CATALOG_VERSION", "general244-catalog-v1")
+        patch.setattr(service, "CATALOG_VERSION", version)
         old = PhotoStageService(db, store, processor, catalog=catalog)
         item = await old.apply(item, frame=(item.photos[0].id, "keep"))
     prior = (await db.current_runs(item.id))[StageName.PHOTOS]
     updated = await PhotoStageService(db, store, processor, catalog=catalog).apply(item)
     latest = (await db.current_runs(item.id))[StageName.PHOTOS]
     assert latest.id != prior.id
-    assert latest.implementation_version == "general244-catalog-v2"
+    assert latest.implementation_version == "general244-catalog-v3"
     assert updated.photos[0].transform["frame"] == "keep"
